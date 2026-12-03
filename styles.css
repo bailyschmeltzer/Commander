@@ -313,6 +313,28 @@ label {
 
 .dropdown-menu.active { display: block; }
 
+.lookup-menu {
+  position: fixed;
+  z-index: 5000;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid #aaaaaa;
+  border-radius: 6px;
+  background: #ffffff;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+}
+
+.lookup-menu[hidden] { display: none; }
+
+.lookup-menu-item {
+  padding: 8px 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.lookup-menu-item:hover,
+.lookup-menu-item.highlighted { background: #eef1fb; }
+
 .dropdown-item {
   padding: 8px 12px;
   color: #1c1f2a;
@@ -2118,4 +2140,43 @@ body.is-resizing-table-column * {
 .rulings-card-image:hover,
 .deck-card-row-image:hover {
   opacity: 0.8;
+}
+
+/* Read-only data tables size every column to its content on desktop; the wrapper scrolls if the table is wider. */
+@media (min-width: 901px) {
+  .rankings-table,
+  .player-stats-table,
+  .commander-stats-table,
+  .deck-library-table,
+  .history-game-table {
+    table-layout: auto;
+    width: max-content;
+    min-width: 100%;
+  }
+
+  .rankings-table col,
+  .player-stats-table col,
+  .commander-stats-table col,
+  .deck-library-table col,
+  .history-game-table col {
+    width: auto !important;
+  }
+
+  .rankings-table th,
+  .rankings-table td,
+  .player-stats-table th,
+  .player-stats-table td,
+  .commander-stats-table th,
+  .commander-stats-table td,
+  .deck-library-table th,
+  .deck-library-table td,
+  .history-game-table th,
+  .history-game-table td {
+    width: auto !important;
+    max-width: none !important;
+    white-space: nowrap !important;
+    word-break: normal !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+  }
 }

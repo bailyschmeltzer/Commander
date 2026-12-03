@@ -57,6 +57,59 @@ if (liveEventLog) {
 
 let liveMeasurementTimerId = null;
 
+function saveUndoSnapshot() {
+  if (!activeGameState) {
+    persistActiveGameUndoState(null);
+    return;
+  }
+
+  persistActiveGameUndoState([
+    ...activeGameUndoState,
+    cloneActiveGameState(activeGameState),
+  ].slice(-ACTIVE_GAME_UNDO_LIMIT));
+}
+
+function queueActiveGameStatePersist(state) {
+  const normalizedState = normalizeActiveGameStateData(state);
+  activeGameState = normalizedState;
+  persistLocalState({ ...appState, activeGame: normalizedState });
+}
+
+function parseLiveModalInteger(rawValue, validatorMessage) {
+  const parsedValue = parseInt(String(rawValue || '').trim(), 10);
+  if (!Number.isFinite(parsedValue)) {
+    return { error: validatorMessage };
+  }
+  return { value: parsedValue };
+}
+
+async function promptLiveText(message, {
+  title = 'Enter value',
+  confirmLabel = 'Save',
+  cancelLabel = 'Cancel',
+  defaultValue = '',
+  placeholder = '',
+  multiline = false,
+  inputType = 'text',
+  inputMode = '',
+  validate = null,
+} = {}) {
+  return showLiveModal({
+    title,
+    description: message,
+    confirmLabel,
+    cancelLabel,
+    showCancel: true,
+    showInput: true,
+    defaultValue,
+    placeholder,
+    multiline,
+    inputType,
+    inputMode,
+    validate,
+  });
+}
+
 function getLiveMobileTablePlayerCount(activeGame = activeGameState) {
   if (!window.matchMedia('(max-width: 900px)').matches || !activeGame) {
     return 0;
@@ -1515,7 +1568,6 @@ async function completeActiveGame() {
     return;
   }
 
-  flushQueuedActiveGamePersist();
   const gameToSave = cloneActiveGameState(activeGameState);
   if (!gameToSave) {
     return;
@@ -1614,7 +1666,7 @@ async function completeActiveGame() {
         eventCount: gameToSave.events.length,
       },
     }));
-    saveGames(games, { queueSync: false });
+    saveGames(games);
     appState = normalizeAppStateData({
       ...appState,
       activeGame: null,
@@ -1623,11 +1675,6 @@ async function completeActiveGame() {
     persistLocalState(appState);
     activeGameState = null;
     activeGameUndoState = [];
-    if (activeGamePersistTimer) {
-      clearTimeout(activeGamePersistTimer);
-      activeGamePersistTimer = null;
-    }
-    queueCloudSync(0, { gamesOnly: true });
     releaseWakeLock();
     refresh();
     refreshLiveTrackerUi();
@@ -1650,9 +1697,8 @@ async function completeActiveGame() {
           ...updatedGames[savedGameIndex],
           notes: buildCompletedLiveGameNotes(autoNotes, trimmedComments),
         });
-        saveGames(updatedGames, { queueSync: false });
+        saveGames(updatedGames);
         refresh();
-        queueCloudSync(0, { gamesOnly: true });
       }
     }
 
@@ -1688,8 +1734,8 @@ async function abandonActiveGame() {
     return;
   }
 
-  persistActiveGameState(null, { syncDelay: 0 });
-  persistActiveGameUndoState(null, { syncDelay: 0 });
+  persistActiveGameState(null);
+  persistActiveGameUndoState(null);
   releaseWakeLock();
   refreshLiveTrackerUi();
 }

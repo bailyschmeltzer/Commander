@@ -1,0 +1,14 @@
+.auth-status {
+  display: block;
+  margin-top: 0.35rem;
+}
+
+.auth-standalone {
+  margin: 0.75rem 0;
+}
+
+.auth-standalone .sync-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}

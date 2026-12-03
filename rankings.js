@@ -7,480 +7,316 @@
   const streaksSummary = document.getElementById('streaks-summary');
   const playerStreaksBody = document.getElementById('player-streaks-body');
   const commanderStreaksBody = document.getElementById('commander-streaks-body');
-  let identityLoading = false;
-  let identityRequestId = 0;
-  const identityAttemptedKeys = new Set();
+  const hasView = Boolean(summary || tableBody || recentPlayerBody || recentCommanderBody || playerStreaksBody || commanderStreaksBody);
 
-  function renderLoading() {
-    if (summary) {
-      summary.innerHTML = Array.from({ length: 6 }, () => `
-      <article class="stats-card stats-card--skeleton" aria-hidden="true">
-        <span class="stats-skeleton stats-skeleton--title"></span>
-        <span class="stats-skeleton stats-skeleton--body"></span>
-      </article>`).join('');
-    }
+  let user;
+  let data = null;
+  let requestId = 0;
 
-    if (trendsSummary) {
-      trendsSummary.innerHTML = Array.from({ length: 4 }, () => `
-      <article class="stats-card stats-card--skeleton" aria-hidden="true">
-        <span class="stats-skeleton stats-skeleton--title"></span>
-        <span class="stats-skeleton stats-skeleton--body"></span>
-      </article>`).join('');
-    }
-
-    if (streaksSummary) {
-      streaksSummary.innerHTML = Array.from({ length: 4 }, () => `
-      <article class="stats-card stats-card--skeleton" aria-hidden="true">
-        <span class="stats-skeleton stats-skeleton--title"></span>
-        <span class="stats-skeleton stats-skeleton--body"></span>
-      </article>`).join('');
-    }
-
-    if (tableBody) tableBody.innerHTML = buildSkeletonTableRows(13, 5);
-    if (recentPlayerBody) recentPlayerBody.innerHTML = buildSkeletonTableRows(7, 4);
-    if (recentCommanderBody) recentCommanderBody.innerHTML = buildSkeletonTableRows(7, 4);
-    if (playerStreaksBody) playerStreaksBody.innerHTML = buildSkeletonTableRows(6, 4);
-    if (commanderStreaksBody) commanderStreaksBody.innerHTML = buildSkeletonTableRows(6, 4);
+  function esc(value) {
+    return String(value ?? '')
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
-  function renderMain(games) {
-    if (!summary || !tableBody) {
-      return;
+  function historyLink(label, params) {
+    if (!label) return '—';
+    return `<a class="history-drilldown-link" href="history.html?${esc(new URLSearchParams(params))}">${esc(label)}</a>`;
+  }
+
+  const percent = (value) => `${Number.isFinite(value) ? value.toFixed(1) : '0.0'}%`;
+  const perGame = (value) => (Number.isFinite(value) ? value.toFixed(2) : '0.00');
+  const avgPlace = (value) => (Number.isFinite(value) ? value.toFixed(2) : '—');
+  const rating = (value) => (Number.isFinite(value) ? String(Math.round(value)) : '1500');
+
+  function sampleLabel(count) {
+    if (count >= 10) return 'Robust sample';
+    if (count >= 4) return 'Moderate sample';
+    return 'Small sample';
+  }
+
+  function renderCards(container, cards) {
+    if (!container) return;
+    container.innerHTML = cards.map(({ title, body }) => `<div class="stats-card"><h3>${esc(title)}</h3><p>${esc(body)}</p></div>`).join('');
+  }
+
+  function skeletonCards(count) {
+    return Array.from({ length: count }, () => `
+      <article class="stats-card stats-card--skeleton" aria-hidden="true">
+        <span class="stats-skeleton stats-skeleton--title"></span>
+        <span class="stats-skeleton stats-skeleton--body"></span>
+      </article>`).join('');
+  }
+
+  function skeletonRows(columns, rows) {
+    return Array.from({ length: rows }, () => `<tr>${Array.from({ length: columns }, () => '<td><span class="table-skeleton"></span></td>').join('')}</tr>`).join('');
+  }
+
+  function setBodies(html) {
+    [[tableBody, 13], [recentPlayerBody, 7], [recentCommanderBody, 7], [playerStreaksBody, 6], [commanderStreaksBody, 6]]
+      .forEach(([body, columns]) => {
+        if (body) body.innerHTML = typeof html === 'function' ? html(columns) : `<tr><td colspan="${columns}">${esc(html)}</td></tr>`;
+      });
+  }
+
+  function showLoading() {
+    if (summary) summary.innerHTML = skeletonCards(6);
+    if (trendsSummary) trendsSummary.innerHTML = skeletonCards(4);
+    if (streaksSummary) streaksSummary.innerHTML = skeletonCards(4);
+    setBodies((columns) => skeletonRows(columns, 4));
+  }
+
+  function showMessage(message) {
+    [summary, trendsSummary, streaksSummary].forEach((container) => {
+      if (container) container.innerHTML = '';
+    });
+    setBodies(message);
+  }
+
+  function sortRows(rows, tableKey, defaultColumn, defaultDescending, valueOf, tieBreak) {
+    const sort = getTableSort(tableKey, defaultColumn, defaultDescending);
+    const sorted = [...rows].sort((a, b) => {
+      const first = valueOf(a, sort.column);
+      const second = valueOf(b, sort.column);
+      let result = typeof first === 'string' || typeof second === 'string'
+        ? compareTextValues(first ?? '', second ?? '')
+        : compareNumberValues(first, second);
+      if (result === 0) result = tieBreak(a, b);
+      return finalizeSortResult(result, sort.descending);
+    });
+    updateSortableTableIndicators(tableKey);
+    return sorted;
+  }
+
+  function mainValue(row, column) {
+    switch (column) {
+      case 'player': return row.name;
+      case 'rating': return row.rating;
+      case 'perfGame': return row.pointsPerGame;
+      case 'games': return row.games;
+      case 'wins': return row.wins;
+      case 'currentStreak': return row.currentWinStreak;
+      case 'longestStreak': return row.bestWinStreak;
+      case 'kills': return row.kills;
+      case 'firstBlood': return row.firstBloods;
+      case 'avgPlace': return row.avgPlace;
+      case 'favoriteCommander': return row.favoriteCommander || '';
+      default: return row.rank;
     }
+  }
 
-    const sortState = getTableSort('rankingsMain', 'rank', false);
-    const entries = buildPlayerRankingEntries(games);
-    const recentEntries = buildPlayerRankingEntries(getGamesSortedByDateAscending(games).slice(-10));
-    const commanderEntries = buildCommanderRankingEntries(games);
-    const playerStreaks = buildStreakEntries(games, (row) => row.player, 'playerStreakEntries');
-    const playerStreaksByName = new Map(playerStreaks.map((entry) => [entry.name, entry]));
+  function trendValue(row, column) {
+    switch (column) {
+      case 'player':
+      case 'commander': return row.name;
+      case 'games': return row.games;
+      case 'winRate': return row.winRate;
+      case 'kills': return row.kills;
+      case 'firstBlood': return row.firstBloods;
+      case 'avgPlace': return row.avgPlace;
+      default: return row.points;
+    }
+  }
 
-    if (!entries.length) {
-      renderStatCardGroup(summary, [
-        { title: 'No rankings yet', body: 'Save a few games to generate pod standings.' },
-      ]);
+  function streakValue(row, column) {
+    switch (column) {
+      case 'player':
+      case 'commander': return row.name;
+      case 'games': return row.games;
+      case 'bestWinStreak': return row.bestWinStreak;
+      case 'drought': return row.drought;
+      case 'lastWin': return row.lastWinDate || '';
+      default: return row.currentWinStreak;
+    }
+  }
+
+  const byName = (a, b) => compareTextValues(a.name, b.name);
+  const byRank = (a, b) => compareNumberValues(a.rank, b.rank);
+
+  function renderMain() {
+    if (!summary || !tableBody) return;
+    const { players, commanders, recentPlayers, playerStreaks } = data;
+    if (!players.length) {
+      renderCards(summary, [{ title: 'No rankings yet', body: 'Save a few games to generate pod standings.' }]);
       tableBody.innerHTML = '<tr><td colspan="13">No rankings available yet.</td></tr>';
       return;
     }
 
-    const topPlayer = entries[0];
-    const bestEfficiency = entries
-      .filter((entry) => entry.games >= 3)
-      .sort((a, b) => b.pointsPerGame - a.pointsPerGame)[0] || topPlayer;
-    const hottestRecent = recentEntries[0] || topPlayer;
-    const activeStreakLeader = playerStreaks.find((entry) => entry.currentWinStreak > 0) || null;
-    const topCommander = commanderEntries
-      .filter((entry) => entry.games >= 3)
-      .sort((a, b) => b.pointsPerGame - a.pointsPerGame || compareAggregateEntries(a, b))[0]
-      || commanderEntries[0]
-      || null;
+    const top = players[0];
+    const efficient = players.filter((entry) => entry.games >= 3).sort((a, b) => b.pointsPerGame - a.pointsPerGame)[0] || top;
+    const hottest = recentPlayers[0] || top;
+    const streakLeader = playerStreaks.find((entry) => entry.currentWinStreak > 0);
+    const topCommander = commanders.filter((entry) => entry.games >= 3).sort((a, b) => b.pointsPerGame - a.pointsPerGame)[0] || commanders[0];
 
-    renderStatCardGroup(summary, [
-      {
-        title: '#1 Player',
-        body: `${topPlayer.name} leads at ${formatRating(topPlayer.rating)} ELO across ${topPlayer.games} games.`,
-      },
-      {
-        title: 'Best Efficiency',
-        body: `${bestEfficiency.name} averages ${formatPointsPerGame(bestEfficiency.pointsPerGame)} placement points per game.`,
-      },
-      {
-        title: 'Hottest Last 10',
-        body: `${hottestRecent.name} tops the last 10 at ${formatRating(hottestRecent.rating)} ELO.`,
-      },
-      {
-        title: 'Best Commander Form',
-        body: topCommander ? `${topCommander.name} averages ${formatPointsPerGame(topCommander.pointsPerGame)} placement points per game.` : 'No commander data yet.',
-      },
-      {
-        title: 'Active Win Streak',
-        body: activeStreakLeader ? `${activeStreakLeader.name} is on ${activeStreakLeader.currentWinStreak} straight wins.` : 'No active player win streak right now.',
-      },
-      {
-        title: 'Read With Caution',
-        body: `${getSampleSizeLabel(topPlayer.games)}. Pod standings still react quickly when only a few dated games are on file.`,
-      },
+    renderCards(summary, [
+      { title: '#1 Player', body: `${top.name} leads at ${rating(top.rating)} ELO across ${top.games} games.` },
+      { title: 'Best Efficiency', body: `${efficient.name} averages ${perGame(efficient.pointsPerGame)} placement points per game.` },
+      { title: 'Hottest Last 10', body: `${hottest.name} tops the last 10 at ${rating(hottest.rating)} ELO.` },
+      { title: 'Best Commander Form', body: topCommander ? `${topCommander.name} averages ${perGame(topCommander.pointsPerGame)} placement points per game.` : 'No commander data yet.' },
+      { title: 'Active Win Streak', body: streakLeader ? `${streakLeader.name} is on ${streakLeader.currentWinStreak} straight wins.` : 'No active player win streak right now.' },
+      { title: 'Read With Caution', body: `${sampleLabel(top.games)}. Pod standings still react quickly when only a few dated games are on file.` },
     ]);
 
-    const rankingRows = entries.map((entry, index) => {
-      const streakEntry = playerStreaksByName.get(entry.name) || { currentWinStreak: 0, bestWinStreak: 0 };
-      return {
-        rank: index + 1,
-        player: entry.name,
-        rating: entry.rating,
-        perfGame: entry.pointsPerGame,
-        games: entry.games,
-        wins: entry.wins,
-        currentStreak: streakEntry.currentWinStreak,
-        longestStreak: streakEntry.bestWinStreak,
-        kills: entry.kills,
-        firstBlood: entry.firstBloods,
-        avgPlace: entry.avgPlace,
-        favoriteCommander: entry.favoriteCommander || '',
-        entry,
-        streakEntry,
-      };
-    });
-
-    const playerRecentForm = new Map();
-    getGamesSortedByDateAscending(games).forEach((game) => {
-      getGameRows(game).forEach((row) => {
-        const player = String(row.player || '').trim();
-        if (!player) return;
-        const place = getGameRowPlace(row, game);
-        if (!playerRecentForm.has(player)) playerRecentForm.set(player, []);
-        playerRecentForm.get(player).push(place === 1 ? 'W' : 'L');
-      });
-    });
-    playerRecentForm.forEach((results, player) => {
-      playerRecentForm.set(player, results.slice(-5));
-    });
-
-    rankingRows.sort((a, b) => {
-      let result = 0;
-      switch (sortState.column) {
-        case 'rank': result = compareNumberValues(a.rank, b.rank); break;
-        case 'player': result = compareTextValues(a.player, b.player); break;
-        case 'rating': result = compareNumberValues(a.rating, b.rating); break;
-        case 'perfGame': result = compareNumberValues(a.perfGame, b.perfGame); break;
-        case 'games': result = compareNumberValues(a.games, b.games); break;
-        case 'wins': result = compareNumberValues(a.wins, b.wins); break;
-        case 'currentStreak': result = compareNumberValues(a.currentStreak, b.currentStreak); break;
-        case 'longestStreak': result = compareNumberValues(a.longestStreak, b.longestStreak); break;
-        case 'kills': result = compareNumberValues(a.kills, b.kills); break;
-        case 'firstBlood': result = compareNumberValues(a.firstBlood, b.firstBlood); break;
-        case 'avgPlace': result = compareNumberValues(a.avgPlace, b.avgPlace); break;
-        case 'favoriteCommander': result = compareTextValues(a.favoriteCommander, b.favoriteCommander); break;
-        default: result = compareNumberValues(a.rank, b.rank); break;
-      }
-
-      if (result === 0) {
-        result = compareNumberValues(a.rank, b.rank);
-      }
-
-      return finalizeSortResult(result, sortState.descending);
-    });
-
-    tableBody.innerHTML = rankingRows.map((row) => {
-      const { entry, streakEntry } = row;
-      const form = playerRecentForm.get(entry.name) || [];
-      const formDots = form.map((result) => `<span class="form-dot form-dot--${result === 'W' ? 'win' : 'loss'}" title="${result === 'W' ? 'Win' : 'Loss'}">${result === 'W' ? 'W' : 'L'}</span>`).join('');
-      return `
+    tableBody.innerHTML = sortRows(players, 'rankingsMain', 'rank', false, mainValue, byRank).map((entry) => `
       <tr>
-        <td>${row.rank}</td>
-        <td>${buildHistoryFilterLink(entry.name, { player: entry.name })}</td>
-        <td>${formatRating(entry.rating)}</td>
-        <td>${formatPointsPerGame(entry.pointsPerGame)}</td>
+        <td>${entry.rank}</td>
+        <td>${historyLink(entry.name, { player: entry.name })}</td>
+        <td>${rating(entry.rating)}</td>
+        <td>${perGame(entry.pointsPerGame)}</td>
         <td class="rankings-games-cell">${entry.games}</td>
         <td>${entry.wins}</td>
-        <td>${streakEntry.currentWinStreak}</td>
-        <td>${streakEntry.bestWinStreak}</td>
+        <td>${entry.currentWinStreak}</td>
+        <td>${entry.bestWinStreak}</td>
         <td>${entry.kills}</td>
         <td>${entry.firstBloods}</td>
-        <td>${formatAveragePlace(entry.avgPlace)}</td>
-        <td>${entry.favoriteCommander ? buildCommanderDisplayHtml(entry.favoriteCommander, buildHistoryFilterLink(entry.favoriteCommander, { commander: entry.favoriteCommander })) : '—'}</td>
-        <td><span class="form-dots">${formDots}</span></td>
-      </tr>`;
-    }).join('');
-
-    updateSortableTableIndicators('rankingsMain');
+        <td>${avgPlace(entry.avgPlace)}</td>
+        <td>${historyLink(entry.favoriteCommander, { commander: entry.favoriteCommander })}</td>
+        <td><span class="form-dots">${entry.form.map((result) => `<span class="form-dot form-dot--${result === 'W' ? 'win' : 'loss'}" title="${result === 'W' ? 'Win' : 'Loss'}">${result}</span>`).join('')}</span></td>
+      </tr>`).join('');
   }
 
-  function renderRecentTrends(games) {
-    if (!trendsSummary || !recentPlayerBody || !recentCommanderBody) {
-      return;
-    }
+  function trendRow(entry, label) {
+    return `
+      <tr>
+        <td>${label}</td>
+        <td>${entry.games}</td>
+        <td>${entry.points}</td>
+        <td>${percent(entry.winRate)}</td>
+        <td>${entry.kills}</td>
+        <td>${entry.firstBloods}</td>
+        <td>${avgPlace(entry.avgPlace)}</td>
+      </tr>`;
+  }
 
-    const playerSortState = getTableSort('recentPlayerTrends', 'points', true);
-    const commanderSortState = getTableSort('recentCommanderTrends', 'points', true);
-    const recentGames = getGamesSortedByDateAscending(games).slice(-10);
-    const playerEntries = buildPlayerRankingEntries(recentGames);
-    const commanderEntries = buildCommanderRankingEntries(recentGames);
-
-    if (!recentGames.length) {
-      renderStatCardGroup(trendsSummary, [
-        { title: 'No recent trend data', body: 'Play a few games and the last-10-game view will appear here.' },
-      ]);
+  function renderTrends() {
+    if (!trendsSummary || !recentPlayerBody || !recentCommanderBody) return;
+    const { recentPlayers, recentCommanders, recentWindow } = data;
+    if (!recentWindow.games) {
+      renderCards(trendsSummary, [{ title: 'No recent trend data', body: 'Play a few games and the last-10-game view will appear here.' }]);
       recentPlayerBody.innerHTML = '<tr><td colspan="7">No recent player trend data yet.</td></tr>';
       recentCommanderBody.innerHTML = '<tr><td colspan="7">No recent commander trend data yet.</td></tr>';
       return;
     }
 
-    const hottestPlayer = playerEntries
-      .filter((entry) => entry.games >= 2)
-      .sort((a, b) => b.winRate - a.winRate || compareAggregateEntries(a, b))[0] || playerEntries[0] || null;
-    const hottestCommander = commanderEntries
-      .filter((entry) => entry.games >= 2)
-      .sort((a, b) => b.winRate - a.winRate || compareAggregateEntries(a, b))[0] || commanderEntries[0] || null;
-    const killLeader = playerEntries.slice().sort((a, b) => b.kills - a.kills || compareAggregateEntries(a, b))[0] || null;
-    const firstBloodLeader = playerEntries.slice().sort((a, b) => b.firstBloods - a.firstBloods || compareAggregateEntries(a, b))[0] || null;
+    const leader = (rows, key, minGames = 0) => rows.filter((entry) => entry.games >= minGames)
+      .sort((a, b) => b[key] - a[key] || b.points - a.points || a.name.localeCompare(b.name))[0] || null;
+    const hotPlayer = leader(recentPlayers, 'winRate', 2) || recentPlayers[0];
+    const hotCommander = leader(recentCommanders, 'winRate', 2) || recentCommanders[0];
+    const killLeader = leader(recentPlayers, 'kills');
+    const bloodLeader = leader(recentPlayers, 'firstBloods');
 
-    renderStatCardGroup(trendsSummary, [
-      {
-        title: 'Hottest Player',
-        body: hottestPlayer ? `${hottestPlayer.name} is at ${formatPercent(hottestPlayer.winRate)} over the last 10 games.` : 'No player trend data yet.',
-      },
-      {
-        title: 'Hottest Commander',
-        body: hottestCommander ? `${hottestCommander.name} is at ${formatPercent(hottestCommander.winRate)} lately.` : 'No commander trend data yet.',
-      },
-      {
-        title: 'Recent Kill Leader',
-        body: killLeader ? `${killLeader.name} logged ${killLeader.kills} kills in the last 10 games.` : 'No recent kills logged yet.',
-      },
-      {
-        title: 'First Blood Leader',
-        body: firstBloodLeader ? `${firstBloodLeader.name} opened ${firstBloodLeader.firstBloods} games with first blood.` : 'No recent first blood leader yet.',
-      },
-      {
-        title: 'Trend Window',
-        body: getRecentWindowSummary(games, 10),
-      },
+    renderCards(trendsSummary, [
+      { title: 'Hottest Player', body: hotPlayer ? `${hotPlayer.name} is at ${percent(hotPlayer.winRate)} over the last 10 games.` : 'No player trend data yet.' },
+      { title: 'Hottest Commander', body: hotCommander ? `${hotCommander.name} is at ${percent(hotCommander.winRate)} lately.` : 'No commander trend data yet.' },
+      { title: 'Recent Kill Leader', body: killLeader ? `${killLeader.name} logged ${killLeader.kills} kills in the last 10 games.` : 'No recent kills logged yet.' },
+      { title: 'First Blood Leader', body: bloodLeader ? `${bloodLeader.name} opened ${bloodLeader.firstBloods} games with first blood.` : 'No recent first blood leader yet.' },
+      { title: 'Trend Window', body: `Recent views use the ${recentWindow.games} most recent game dates, from ${recentWindow.from || 'unknown'} to ${recentWindow.to || 'unknown'}. Backfilled older dates can move games in or out of this window.` },
     ]);
 
-    const sortedPlayerEntries = playerEntries.slice().sort((a, b) => {
-      let result = 0;
-      switch (playerSortState.column) {
-        case 'player': result = compareTextValues(a.name, b.name); break;
-        case 'games': result = compareNumberValues(a.games, b.games); break;
-        case 'points': result = compareNumberValues(a.points, b.points); break;
-        case 'winRate': result = compareNumberValues(a.winRate, b.winRate); break;
-        case 'kills': result = compareNumberValues(a.kills, b.kills); break;
-        case 'firstBlood': result = compareNumberValues(a.firstBloods, b.firstBloods); break;
-        case 'avgPlace': result = compareNumberValues(a.avgPlace, b.avgPlace); break;
-        default:
-          result = compareAggregateEntries(a, b);
-          return playerSortState.descending ? result : -result;
-      }
-      if (result === 0) {
-        result = compareAggregateEntries(a, b);
-        return playerSortState.descending ? result : -result;
-      }
-      return finalizeSortResult(result, playerSortState.descending);
-    });
-
-    recentPlayerBody.innerHTML = sortedPlayerEntries.map((entry) => `
-      <tr>
-        <td>${buildHistoryFilterLink(entry.name, { player: entry.name })}</td>
-        <td>${entry.games}</td>
-        <td>${entry.points}</td>
-        <td>${formatPercent(entry.winRate)}</td>
-        <td>${entry.kills}</td>
-        <td>${entry.firstBloods}</td>
-        <td>${formatAveragePlace(entry.avgPlace)}</td>
-      </tr>`).join('') || '<tr><td colspan="7">No recent player trend data yet.</td></tr>';
-
-    const sortedCommanderEntries = commanderEntries.slice().sort((a, b) => {
-      let result = 0;
-      switch (commanderSortState.column) {
-        case 'commander': result = compareTextValues(a.name, b.name); break;
-        case 'games': result = compareNumberValues(a.games, b.games); break;
-        case 'points': result = compareNumberValues(a.points, b.points); break;
-        case 'winRate': result = compareNumberValues(a.winRate, b.winRate); break;
-        case 'kills': result = compareNumberValues(a.kills, b.kills); break;
-        case 'firstBlood': result = compareNumberValues(a.firstBloods, b.firstBloods); break;
-        case 'avgPlace': result = compareNumberValues(a.avgPlace, b.avgPlace); break;
-        default:
-          result = compareAggregateEntries(a, b);
-          return commanderSortState.descending ? result : -result;
-      }
-      if (result === 0) {
-        result = compareAggregateEntries(a, b);
-        return commanderSortState.descending ? result : -result;
-      }
-      return finalizeSortResult(result, commanderSortState.descending);
-    });
-
-    recentCommanderBody.innerHTML = sortedCommanderEntries.map((entry) => `
-      <tr>
-        <td>${buildDeckListLinkOrText(entry.name)}</td>
-        <td>${entry.games}</td>
-        <td>${entry.points}</td>
-        <td>${formatPercent(entry.winRate)}</td>
-        <td>${entry.kills}</td>
-        <td>${entry.firstBloods}</td>
-        <td>${formatAveragePlace(entry.avgPlace)}</td>
-      </tr>`).join('') || '<tr><td colspan="7">No recent commander trend data yet.</td></tr>';
-
-    updateSortableTableIndicators('recentPlayerTrends');
-    updateSortableTableIndicators('recentCommanderTrends');
+    const fallbackOrder = (a, b) => b.points - a.points || b.wins - a.wins || a.name.localeCompare(b.name);
+    recentPlayerBody.innerHTML = sortRows(recentPlayers, 'recentPlayerTrends', 'points', true, trendValue, fallbackOrder)
+      .map((entry) => trendRow(entry, historyLink(entry.name, { player: entry.name }))).join('')
+      || '<tr><td colspan="7">No recent player trend data yet.</td></tr>';
+    recentCommanderBody.innerHTML = sortRows(recentCommanders, 'recentCommanderTrends', 'points', true, trendValue, fallbackOrder)
+      .map((entry) => trendRow(entry, historyLink(entry.name, { commander: entry.name }))).join('')
+      || '<tr><td colspan="7">No recent commander trend data yet.</td></tr>';
   }
 
-  function renderStreaks(games) {
-    if (!streaksSummary || !playerStreaksBody || !commanderStreaksBody) {
-      return;
-    }
+  function streakRow(entry, label) {
+    return `
+        <tr>
+          <td>${label}</td>
+          <td>${entry.games}</td>
+          <td>${entry.currentWinStreak}</td>
+          <td>${entry.bestWinStreak}</td>
+          <td>${entry.drought}</td>
+          <td>${esc(entry.lastWinDate || '—')}</td>
+        </tr>`;
+  }
 
-    const playerSortState = getTableSort('playerStreaks', 'currentWins', true);
-    const commanderSortState = getTableSort('commanderStreaks', 'currentWins', true);
-    const playerEntries = buildStreakEntries(games, (row) => row.player, 'playerStreakEntries');
-    const rawStreakCommanders = games.flatMap((game) => getGameRows(game).map((row) => String(row.commander || '').trim()).filter(Boolean));
-    const streakCommanderMap = buildCanonicalIdentityMapFromValues([...getKnownCommanderOptions(), ...rawStreakCommanders]);
-    const commanderEntries = buildStreakEntries(games, (row) => canonicalizeIdentityValue(String(row.commander || '').trim(), streakCommanderMap), 'commanderStreakEntriesCanonical');
-
-    if (!playerEntries.length && !commanderEntries.length) {
-      renderStatCardGroup(streaksSummary, [
-        { title: 'No streak data yet', body: 'Streaks appear once you have saved a few games.' },
-      ]);
+  function renderStreaks() {
+    if (!streaksSummary || !playerStreaksBody || !commanderStreaksBody) return;
+    const { playerStreaks, commanderStreaks } = data;
+    if (!playerStreaks.length && !commanderStreaks.length) {
+      renderCards(streaksSummary, [{ title: 'No streak data yet', body: 'Streaks appear once you have saved a few games.' }]);
       playerStreaksBody.innerHTML = '<tr><td colspan="6">No player streaks available yet.</td></tr>';
       commanderStreaksBody.innerHTML = '<tr><td colspan="6">No commander streaks available yet.</td></tr>';
       return;
     }
 
-    const activePlayerStreak = playerEntries.find((entry) => entry.currentWinStreak > 0) || null;
-    const bestPlayerStreak = playerEntries.slice().sort((a, b) => b.bestWinStreak - a.bestWinStreak || a.name.localeCompare(b.name))[0] || null;
-    const activeCommanderStreak = commanderEntries.find((entry) => entry.currentWinStreak > 0) || null;
-    const longestDrought = playerEntries.slice().sort((a, b) => b.drought - a.drought || a.name.localeCompare(b.name))[0] || null;
+    const activePlayer = playerStreaks.find((entry) => entry.currentWinStreak > 0);
+    const bestPlayer = [...playerStreaks].sort((a, b) => b.bestWinStreak - a.bestWinStreak || a.name.localeCompare(b.name))[0];
+    const activeCommander = commanderStreaks.find((entry) => entry.currentWinStreak > 0);
+    const drought = [...playerStreaks].sort((a, b) => b.drought - a.drought || a.name.localeCompare(b.name))[0];
 
-    renderStatCardGroup(streaksSummary, [
-      {
-        title: 'Active Player Streak',
-        body: activePlayerStreak ? `${activePlayerStreak.name} has ${activePlayerStreak.currentWinStreak} consecutive wins.` : 'No active player win streak right now.',
-      },
-      {
-        title: 'Best Player Run',
-        body: bestPlayerStreak ? `${bestPlayerStreak.name} peaked at ${bestPlayerStreak.bestWinStreak} straight wins.` : 'No player win streaks yet.',
-      },
-      {
-        title: 'Active Commander Streak',
-        body: activeCommanderStreak ? `${activeCommanderStreak.name} has ${activeCommanderStreak.currentWinStreak} consecutive wins.` : 'No active commander streak right now.',
-      },
-      {
-        title: 'Longest Drought',
-        body: longestDrought ? `${longestDrought.name} has gone ${longestDrought.drought} appearances without a win.` : 'No drought data yet.',
-      },
-      {
-        title: 'Date Ordering',
-        body: getRecentWindowSummary(games, 10),
-      },
+    renderCards(streaksSummary, [
+      { title: 'Active Player Streak', body: activePlayer ? `${activePlayer.name} has ${activePlayer.currentWinStreak} consecutive wins.` : 'No active player win streak right now.' },
+      { title: 'Best Player Run', body: bestPlayer ? `${bestPlayer.name} peaked at ${bestPlayer.bestWinStreak} straight wins.` : 'No player win streaks yet.' },
+      { title: 'Active Commander Streak', body: activeCommander ? `${activeCommander.name} has ${activeCommander.currentWinStreak} consecutive wins.` : 'No active commander streak right now.' },
+      { title: 'Longest Drought', body: drought ? `${drought.name} has gone ${drought.drought} appearances without a win.` : 'No drought data yet.' },
     ]);
 
-    const sortedPlayerEntries = playerEntries.slice().sort((a, b) => {
-      let result = 0;
-      switch (playerSortState.column) {
-        case 'player': result = compareTextValues(a.name, b.name); break;
-        case 'games': result = compareNumberValues(a.games, b.games); break;
-        case 'currentWins': result = compareNumberValues(a.currentWinStreak, b.currentWinStreak); break;
-        case 'bestWinStreak': result = compareNumberValues(a.bestWinStreak, b.bestWinStreak); break;
-        case 'drought': result = compareNumberValues(a.drought, b.drought); break;
-        case 'lastWin': result = compareDateValues(a.lastWinDate, b.lastWinDate); break;
-        default: result = compareNumberValues(a.currentWinStreak, b.currentWinStreak); break;
-      }
-      if (result === 0) {
-        result = compareTextValues(a.name, b.name);
-      }
-      return finalizeSortResult(result, playerSortState.descending);
-    });
-
-    playerStreaksBody.innerHTML = sortedPlayerEntries.length
-      ? sortedPlayerEntries.map((entry) => `
-        <tr>
-          <td>${buildHistoryFilterLink(entry.name, { player: entry.name })}</td>
-          <td>${entry.games}</td>
-          <td>${entry.currentWinStreak}</td>
-          <td>${entry.bestWinStreak}</td>
-          <td>${entry.drought}</td>
-          <td>${escapeHtml(entry.lastWinDate || '—')}</td>
-        </tr>`).join('')
-      : '<tr><td colspan="6">No player streaks available yet.</td></tr>';
-
-    const sortedCommanderEntries = commanderEntries.slice().sort((a, b) => {
-      let result = 0;
-      switch (commanderSortState.column) {
-        case 'commander': result = compareTextValues(a.name, b.name); break;
-        case 'games': result = compareNumberValues(a.games, b.games); break;
-        case 'currentWins': result = compareNumberValues(a.currentWinStreak, b.currentWinStreak); break;
-        case 'bestWinStreak': result = compareNumberValues(a.bestWinStreak, b.bestWinStreak); break;
-        case 'drought': result = compareNumberValues(a.drought, b.drought); break;
-        case 'lastWin': result = compareDateValues(a.lastWinDate, b.lastWinDate); break;
-        default: result = compareNumberValues(a.currentWinStreak, b.currentWinStreak); break;
-      }
-      if (result === 0) {
-        result = compareTextValues(a.name, b.name);
-      }
-      return finalizeSortResult(result, commanderSortState.descending);
-    });
-
-    commanderStreaksBody.innerHTML = sortedCommanderEntries.length
-      ? sortedCommanderEntries.map((entry) => `
-        <tr>
-          <td>${buildDeckListLinkOrText(entry.name)}</td>
-          <td>${entry.games}</td>
-          <td>${entry.currentWinStreak}</td>
-          <td>${entry.bestWinStreak}</td>
-          <td>${entry.drought}</td>
-          <td>${escapeHtml(entry.lastWinDate || '—')}</td>
-        </tr>`).join('')
-      : '<tr><td colspan="6">No commander streaks available yet.</td></tr>';
-
-    updateSortableTableIndicators('playerStreaks');
-    updateSortableTableIndicators('commanderStreaks');
+    playerStreaksBody.innerHTML = sortRows(playerStreaks, 'playerStreaks', 'currentWins', true, streakValue, byName)
+      .map((entry) => streakRow(entry, historyLink(entry.name, { player: entry.name }))).join('')
+      || '<tr><td colspan="6">No player streaks available yet.</td></tr>';
+    commanderStreaksBody.innerHTML = sortRows(commanderStreaks, 'commanderStreaks', 'currentWins', true, streakValue, byName)
+      .map((entry) => streakRow(entry, historyLink(entry.name, { commander: entry.name }))).join('')
+      || '<tr><td colspan="6">No commander streaks available yet.</td></tr>';
   }
 
-  function collectCommanderNames(games) {
-    const commanderNames = new Set();
-    buildPlayerRankingEntries(games).forEach((entry) => {
-      if (entry.favoriteCommander) {
-        commanderNames.add(entry.favoriteCommander);
-      }
-    });
-    buildCommanderRankingEntries(games).forEach((entry) => {
-      if (entry.name) {
-        commanderNames.add(entry.name);
-      }
-    });
-    buildStreakEntries(games, (row) => row.commander, 'commanderStreakEntries').forEach((entry) => {
-      if (entry.name) {
-        commanderNames.add(entry.name);
-      }
-    });
-    return Array.from(commanderNames);
+  function render() {
+    if (!hasView || !user || !data) return;
+    renderMain();
+    renderTrends();
+    renderStreaks();
+    applyResponsiveTableLabels();
   }
 
-  function renderAll(games) {
-    renderMain(games);
-    renderRecentTrends(games);
-    renderStreaks(games);
+  async function load() {
+    if (!user) return;
+    const currentRequest = ++requestId;
+    data = null;
+    showLoading();
+    try {
+      const response = await fetch('/api/stats/rankings', { credentials: 'same-origin', cache: 'no-store' });
+      let body = null;
+      try {
+        body = await response.json();
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+      }
+      if (currentRequest !== requestId) return;
+      if (response.status === 401) {
+        user = null;
+        showMessage('Log in to view rankings.');
+        return;
+      }
+      if (!response.ok || !Array.isArray(body?.players)) throw new Error(body?.error || 'Rankings are unavailable.');
+      data = body;
+      render();
+    } catch (error) {
+      if (currentRequest !== requestId) return;
+      showMessage(error instanceof TypeError ? 'Unable to reach the rankings service.' : error.message);
+    }
   }
 
-  function render(games) {
-    if (identityLoading) {
-      renderLoading();
+  window.addEventListener('commander:auth', (event) => {
+    const next = event.detail?.user || null;
+    if ((next?.username || null) === (user?.username || null) && user !== undefined) return;
+    user = next;
+    requestId += 1;
+    data = null;
+    if (!user) {
+      showMessage('Log in to view rankings.');
       return;
     }
-    if (!games.length) {
-      renderAll(games);
-      return;
-    }
-    const pendingNames = collectCommanderNames(games).filter((name) => {
-      const identityKey = getIdentityKey(name);
-      return identityKey && !getCachedCommanderCardByName(name) && !identityAttemptedKeys.has(identityKey);
-    });
-    if (!pendingNames.length) {
-      renderAll(games);
-      return;
-    }
-    pendingNames.forEach((name) => identityAttemptedKeys.add(getIdentityKey(name)));
-    identityLoading = true;
-    renderLoading();
-    const requestId = ++identityRequestId;
-    fetchDeckCardsByNamesBulk(pendingNames)
-      .catch(() => new Map())
-      .finally(() => {
-        if (requestId !== identityRequestId) {
-          return;
-        }
-        identityLoading = false;
-        render(loadGames());
-        applyResponsiveTableLabels();
-      });
-  }
+    load();
+  });
+
+  if (hasView) showMessage('Checking login...');
 
   window.CommanderRankings = {
-    hasView: () => Boolean(summary || tableBody || recentPlayerBody || recentCommanderBody || playerStreaksBody || commanderStreaksBody),
-    renderLoading,
-    renderMain,
+    hasView: () => hasView,
     render,
-    renderAll,
   };
 })();

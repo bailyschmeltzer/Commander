@@ -1,0 +1,209 @@
+import { buildGameRecord, listGameOptions } from './games-service.mjs';
+import { ScryfallError, lookupCardName } from './commanders-service.mjs';
+
+const MAX_PLAYERS = 12;
+
+// Commanders already in saved games are trusted; anything new must be a real card on Scryfall.
+async function verifyCommanders(rows, knownCommanders, lookupCard) {
+  const known = new Set(knownCommanders.map((name) => name.toLowerCase()));
+  const resolved = new Map();
+  for (const row of rows) {
+    if (!row.commander) return { error: `Enter a commander for ${row.player}.` };
+    const key = row.commander.toLowerCase();
+    if (known.has(key)) continue;
+    if (!resolved.has(key)) {
+      let result;
+      try {
+        result = await lookupCard(row.commander);
+      } catch (error) {
+        if (!(error instanceof ScryfallError)) throw error;
+        return { error: 'Commander names could not be verified right now. Try again in a moment.', status: 503 };
+      }
+      resolved.set(key, result);
+    }
+    const match = resolved.get(key);
+    if (!match.name) {
+      return { error: match.suggestion
+        ? `"${row.commander}" is not a card. Did you mean "${match.suggestion}"?`
+        : `"${row.commander}" is not a recognized card. Enter the exact commander name.` };
+    }
+    row.commander = match.name;
+  }
+  return null;
+}
+
+function text(value, limit) {
+  const cleaned = typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : '';
+  return limit ? cleaned.slice(0, limit) : cleaned;
+}
+
+function optionalInteger(value, minimum) {
+  if (value === null || value === undefined || value === '') return { value: null };
+  const number = typeof value === 'number' ? value : Number(String(value).trim());
+  return Number.isInteger(number) && number >= minimum && number <= 10000 ? { value: number } : { invalid: true };
+}
+
+function canonicalizer(values) {
+  const known = new Map();
+  values.forEach((value) => { if (!known.has(value.toLowerCase())) known.set(value.toLowerCase(), value); });
+  return (value) => known.get(value.toLowerCase()) || value;
+}
+
+function parseRows(input, canonicalPlayer, canonicalCommander) {
+  if (!Array.isArray(input) || input.length > MAX_PLAYERS) return { error: `Add between 2 and ${MAX_PLAYERS} players.` };
+  const rows = [];
+  for (const entry of input) {
+    const player = canonicalPlayer(text(entry?.player, 100));
+    if (!player) continue;
+    const place = optionalInteger(entry.place, 1);
+    const kills = optionalInteger(entry.kills, 0);
+    const turnKilled = optionalInteger(entry.turnKilled, 1);
+    if (place.invalid) return { error: `Place for ${player} must be a whole number greater than 0.` };
+    if (kills.invalid) return { error: `Kills for ${player} must be a whole number 0 or greater.` };
+    if (turnKilled.invalid) return { error: `Turn killed for ${player} must be a whole number greater than 0.` };
+    const killed = (Array.isArray(entry.killed) ? entry.killed : []).map((name) => text(name, 100)).filter(Boolean);
+    rows.push({
+      player, commander: canonicalCommander(text(entry.commander, 150)),
+      place: place.value, kills: kills.value ?? 0, turnKilled: turnKilled.value, killed,
+    });
+  }
+  return { rows };
+}
+
+export function validateGameEntry(rows, { firstBloodPlayer, firstBloodTurn, winningTurn }) {
+  if (rows.length < 2) return 'Please add at least two players before saving a game.';
+  const byName = new Map();
+  for (const row of rows) {
+    const key = row.player.toLowerCase();
+    if (byName.has(key)) return `Player names must be unique within a game. Duplicate entry: ${row.player}.`;
+    byName.set(key, row);
+  }
+  if (!rows.every((row) => row.place !== null)) return 'Enter a finish place for every player before saving the game.';
+  const places = rows.map((row) => row.place).sort((a, b) => a - b);
+  if (places.some((place, index) => place !== index + 1)) return `Finish places must be unique and run from 1 through ${rows.length}.`;
+  if (firstBloodPlayer && !byName.has(firstBloodPlayer.toLowerCase())) return 'First blood must match one of the players in this game.';
+  if (firstBloodTurn && !firstBloodPlayer) return 'Enter the player who got first blood before adding a first blood turn.';
+  if (firstBloodTurn && winningTurn && firstBloodTurn > winningTurn) return 'First blood turn cannot be later than the winning turn.';
+  const eliminated = rows.filter((row) => row.place !== 1).sort((a, b) => b.place - a.place);
+  for (const row of eliminated) {
+    if (row.turnKilled === null) return `${row.player} finished in place ${row.place} and must have an elimination turn.`;
+  }
+  for (let index = 1; index < eliminated.length; index += 1) {
+    if (eliminated[index].turnKilled < eliminated[index - 1].turnKilled) {
+      return `${eliminated[index].player} finished ahead of ${eliminated[index - 1].player} but is marked eliminated earlier.`;
+    }
+  }
+  if (winningTurn && eliminated.some((row) => row.turnKilled > winningTurn)) return 'Winning turn cannot be earlier than any recorded elimination turn.';
+  if (firstBloodPlayer && firstBloodTurn) {
+    const row = byName.get(firstBloodPlayer.toLowerCase());
+    if (row.turnKilled !== null && firstBloodTurn > row.turnKilled) {
+      return `${firstBloodPlayer} cannot be credited with first blood on turn ${firstBloodTurn} after dying on turn ${row.turnKilled}.`;
+    }
+  }
+  const victimToKiller = new Map();
+  let totalKills = 0;
+  for (const row of rows) {
+    if (row.kills > rows.length - 1) return `${row.player} cannot record more kills than there were opponents in the game.`;
+    if (row.kills > rows.length - row.place) return `${row.player} cannot record ${row.kills} kills from place ${row.place}.`;
+    if (row.place === rows.length && row.kills > 0) return `${row.player} finished last and must have 0 kills.`;
+    if (row.place === 1 && row.turnKilled !== null) return `${row.player} is marked as the winner and cannot also have an elimination turn.`;
+    const seen = new Set();
+    for (const victim of row.killed) {
+      const key = victim.toLowerCase();
+      const victimRow = byName.get(key);
+      if (key === row.player.toLowerCase()) return `${row.player} cannot list themselves in the killed field.`;
+      if (!victimRow) return `${row.player} lists ${victim} as killed, but that player is not in this game.`;
+      if (victimToKiller.has(key)) return `${victim} is already credited as a kill for ${victimToKiller.get(key)}.`;
+      if (victimRow.place <= row.place) return `${row.player} cannot be credited with killing ${victim} because ${victim} finished ahead of them.`;
+      if (row.turnKilled !== null && victimRow.turnKilled !== null && victimRow.turnKilled > row.turnKilled) {
+        return `${row.player} cannot be credited with killing ${victim} on turn ${victimRow.turnKilled} after dying on turn ${row.turnKilled}.`;
+      }
+      if (seen.has(key)) return `${row.player} lists ${victim} more than once in the killed field.`;
+      seen.add(key);
+      victimToKiller.set(key, row.player);
+    }
+    if (row.killed.length > row.kills) return `${row.player} lists more killed players than their kill total.`;
+    totalKills += row.kills;
+  }
+  if (totalKills > rows.length - 1) return `This game has ${totalKills} credited kills, but only ${rows.length - 1} eliminations were possible.`;
+  return '';
+}
+
+function buildLiveSummary(rows, date, firstBloodPlayer, firstBloodTurn, winningTurn, existing) {
+  const eliminated = rows.filter((row) => row.turnKilled !== null);
+  const fastest = eliminated.slice().sort((a, b) => a.turnKilled - b.turnKilled || a.player.localeCompare(b.player))[0];
+  const recordStats = fastest
+    ? { fastestElimination: { value: fastest.turnKilled, holder: '', commander: '', date, notes: `${fastest.player} was eliminated on turn ${fastest.turnKilled}.` } }
+    : null;
+  if (!firstBloodPlayer && !winningTurn && !recordStats) return null;
+  const previous = existing?.firstBlood;
+  const actor = rows.find((row) => row.player === firstBloodPlayer);
+  return {
+    ...(existing && typeof existing === 'object' ? existing : {}),
+    firstBlood: firstBloodPlayer
+      ? { ...previous, actorPlayer: firstBloodPlayer, actorCommander: actor?.commander || '', targetPlayer: previous?.targetPlayer || '', turnNumber: firstBloodTurn }
+      : null,
+    recordStats: recordStats || existing?.recordStats || null,
+    turnNumber: winningTurn,
+  };
+}
+
+export async function getGame(db, id) {
+  const row = typeof id === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(id)
+    ? await db.prepare('SELECT raw FROM games WHERE id = ?1').bind(id).first()
+    : null;
+  return row ? JSON.parse(row.raw) : null;
+}
+
+export async function deleteGame(db, id) {
+  if (!await getGame(db, id)) return false;
+  await db.batch([
+    db.prepare('DELETE FROM game_participants WHERE game_id = ?1').bind(id),
+    db.prepare('DELETE FROM games WHERE id = ?1').bind(id),
+  ]);
+  return true;
+}
+
+export async function saveGame(db, input, { existingId = '', newId = () => crypto.randomUUID(), lookupCard = lookupCardName } = {}) {
+  const date = text(input?.date);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date))) return { error: 'Enter a valid game date.' };
+  const options = await listGameOptions(db);
+  const parsed = parseRows(input.rows, canonicalizer(options.players), canonicalizer(options.commanders));
+  if (parsed.error) return { error: parsed.error };
+  const { rows } = parsed;
+  const canonicalPlayer = canonicalizer(rows.map((row) => row.player));
+  rows.forEach((row) => { row.killed = row.killed.map(canonicalPlayer); });
+  const firstBloodPlayer = canonicalPlayer(text(input.firstBloodPlayer, 100));
+  const firstBloodTurn = optionalInteger(input.firstBloodTurn, 1);
+  const winningTurn = optionalInteger(input.winningTurn, 1);
+  if (firstBloodTurn.invalid || winningTurn.invalid) return { error: 'Turn numbers must be whole numbers greater than 0.' };
+  const error = validateGameEntry(rows, { firstBloodPlayer, firstBloodTurn: firstBloodTurn.value, winningTurn: winningTurn.value });
+  if (error) return { error };
+  const commanderError = await verifyCommanders(rows, options.commanders, lookupCard);
+  if (commanderError) return commanderError;
+  let existing = null;
+  if (existingId) {
+    existing = await getGame(db, existingId);
+    if (!existing) return { error: 'That game no longer exists.', status: 404 };
+  }
+  const sorted = rows.slice().sort((a, b) => a.place - b.place);
+  const game = buildGameRecord({
+    id: existingId || newId(),
+    date,
+    playerRows: sorted,
+    players: sorted.map((row) => row.player),
+    playerCommanders: sorted.map((row) => ({ player: row.player, commander: row.commander })),
+    finishOrder: sorted.map((row) => row.player),
+    liveSummary: buildLiveSummary(rows, date, firstBloodPlayer, firstBloodTurn.value, winningTurn.value, existing?.liveSummary),
+    notes: text(input.notes, 2000),
+  });
+  const statements = [
+    db.prepare('DELETE FROM game_participants WHERE game_id = ?1').bind(game.id),
+    db.prepare('INSERT OR REPLACE INTO games (id, date, winner, player_count, total_kills, view, raw) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)')
+      .bind(game.id, game.date, game.winner, game.playerCount, game.totalKills, JSON.stringify(game.view), JSON.stringify(game.raw)),
+    ...game.rows.map((row, position) => db.prepare('INSERT INTO game_participants (game_id, position, player, commander) VALUES (?1, ?2, ?3, ?4)')
+      .bind(game.id, position, row.player, row.commander)),
+  ];
+  await db.batch(statements);
+  return { id: game.id };
+}

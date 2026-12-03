@@ -2,7 +2,6 @@
   const draftEntryForm = document.getElementById('draft-entry-form');
   const draftPlayerInput = document.getElementById('draft-player');
   const draftSetInput = document.getElementById('draft-set');
-  const draftSetOptions = document.getElementById('draft-set-options');
   const draftSetStatus = document.getElementById('draft-set-status');
   const draftDateInput = document.getElementById('draft-date');
   const draftPlacementInput = document.getElementById('draft-placement');
@@ -16,13 +15,21 @@
   const draftResultsEmpty = document.getElementById('draft-results-empty');
   const draftFilterPlayer = document.getElementById('draft-filter-player');
   const draftFilterSet = document.getElementById('draft-filter-set');
-  const draftFilterSetOptions = document.getElementById('draft-filter-set-options');
   const draftClearFiltersButton = document.getElementById('draft-clear-filters');
   const draftPodEvents = document.getElementById('draft-pod-events');
   const draftPodPlayers = document.getElementById('draft-pod-players');
   const draftPodRecord = document.getElementById('draft-pod-record');
   const draftPodPoints = document.getElementById('draft-pod-points');
+  const submitButton = draftEntryForm.querySelector('button[type="submit"]');
+  const importButton = document.getElementById('draft-import');
   let officialSets = [];
+  let results = [];
+  let user = null;
+  let generation = 0;
+  let busy = false;
+  let browserResults = [];
+  let playerOptions = [];
+  let browserStorageError = '';
   const colorOptions = [
     { code: 'W', name: 'White' },
     { code: 'U', name: 'Blue' },
@@ -38,8 +45,25 @@
     return `${now.getFullYear()}-${month}-${day}`;
   }
 
-  function getDraftResults() {
-    return window.CommanderDraftData?.load?.() || [];
+  function escapeHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+  }
+
+  async function requestJson(url, options = {}) {
+    const response = await fetch(url, {
+      credentials: 'same-origin', cache: 'no-store', ...options,
+      headers: { Accept: 'application/json', ...(options.body ? { 'Content-Type': 'application/json' } : {}) },
+    });
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error || `Request failed (${response.status}).`);
+    return body;
+  }
+
+  function setBusy(value) {
+    busy = value;
+    submitButton.disabled = value || !user || !officialSets.length;
+    importButton.disabled = value || !user;
+    draftResultsBody.querySelectorAll('button').forEach((button) => { button.disabled = value; });
   }
 
   function getEventPoints(result) {
@@ -47,9 +71,7 @@
   }
 
   function getPlayerKey(player) {
-    return typeof getIdentityKey === 'function'
-      ? getIdentityKey(player)
-      : String(player || '').trim().toLocaleLowerCase();
+    return String(player || '').trim().toLocaleLowerCase();
   }
 
   function updateFilterOptions(results) {
@@ -72,23 +94,6 @@
       }
     }
 
-    if (draftFilterSet) {
-      const selectedSet = draftFilterSet.value;
-      const setsByName = new Map(officialSets.map((set) => [set.name.toLocaleLowerCase(), set.name]));
-      results.forEach((result) => {
-        const name = String(result.setName || '').trim();
-        const normalizedName = name.toLocaleLowerCase();
-        if (name && !setsByName.has(normalizedName)) {
-          setsByName.set(normalizedName, name);
-        }
-      });
-      if (draftFilterSetOptions) {
-        draftFilterSetOptions.innerHTML = [...setsByName.values()]
-          .map((name) => `<option value="${escapeHtml(name)}"></option>`)
-          .join('');
-      }
-      draftFilterSet.value = selectedSet;
-    }
   }
 
   function getFilteredResults(results) {
@@ -236,10 +241,10 @@
         <td>${result.placement}</td>
         <td>${renderColorChips(result.colors)}</td>
         <td>${getEventPoints(result)}</td>
-        <td><button type="button" class="draft-delete-button" data-draft-delete="${escapeHtml(result.id)}" aria-label="Delete ${escapeHtml(result.player)}'s ${escapeHtml(result.setName)} result">Delete</button></td>
+        <td>${user?.isAdmin ? `<button type="button" class="draft-delete-button" data-draft-delete="${escapeHtml(result.id)}" aria-label="Delete ${escapeHtml(result.player)}'s ${escapeHtml(result.setName)} result">Delete</button>` : ''}</td>
       </tr>`).join('');
 
-    draftResultsEmpty.textContent = results.length ? 'No events match these filters.' : 'No events recorded yet.';
+    draftResultsEmpty.textContent = (draftFilterPlayer.value || draftFilterSet.value.trim()) ? 'No events match these filters.' : 'No events recorded yet.';
     draftResultsEmpty.hidden = sortedResults.length > 0;
   }
 
@@ -259,52 +264,8 @@
     draftPodPoints.textContent = String(points);
   }
 
-  async function loadOfficialSets() {
-    if (!draftSetInput) {
-      return;
-    }
-
-    draftSetInput.disabled = true;
-    try {
-      const response = await fetch('/api/sets');
-      if (!response.ok) {
-        throw new Error(`Set request failed (${response.status}).`);
-      }
-
-      const payload = await response.json();
-      officialSets = (Array.isArray(payload?.sets) ? payload.sets : [])
-        .filter((set) => set?.code && set?.name)
-        .map((set) => ({
-          code: String(set.code).toLowerCase(),
-          name: String(set.name),
-          releasedAt: String(set.releasedAt || ''),
-        }));
-      if (!officialSets.length) {
-        throw new Error('The official set list was empty.');
-      }
-
-      if (draftSetOptions) {
-        draftSetOptions.innerHTML = officialSets
-          .map((set) => `<option value="${escapeHtml(set.name)}"></option>`)
-          .join('');
-      }
-      if (draftSetStatus) {
-        draftSetStatus.textContent = `${officialSets.length} draftable sets`;
-        draftSetStatus.className = 'status-muted';
-      }
-      render();
-    } catch (error) {
-      if (draftSetStatus) {
-        draftSetStatus.textContent = 'Could not load official sets. Check your connection and reload this page.';
-        draftSetStatus.className = 'status-error';
-      }
-    } finally {
-      draftSetInput.disabled = false;
-    }
-  }
-
   function render() {
-    const allResults = getDraftResults();
+    const allResults = results;
     updateFilterOptions(allResults);
     const filteredResults = getFilteredResults(allResults);
     renderPodOverview(filteredResults);
@@ -342,15 +303,17 @@
       || !Number.isSafeInteger(ties) || ties < 0
       || !Number.isSafeInteger(placement) || placement < 1
     ) {
+      window.CommanderAudit?.failure('validation', { reason: 'draft-validation' });
       setStatus('Check the player, set, record, and placement values.', 'error');
       return;
     }
 
     const colors = Array.from(draftEntryForm.querySelectorAll('input[name="draft-color"]:checked'))
       .map((input) => input.value);
-    const results = getDraftResults();
-    results.push({
-      id: generateId(),
+    setBusy(true);
+    let saved = false;
+    try {
+      await requestJson('/api/drafts', { method: 'POST', body: JSON.stringify({
       date: draftDateInput?.value || getLocalDateValue(),
       player,
       setCode,
@@ -360,14 +323,19 @@
       ties,
       placement,
       colors,
-    });
-
-    window.CommanderDraftData.save(results);
-    draftEntryForm.reset();
-    if (draftDateInput) {
+      }) });
+      saved = true;
+      results = (await requestJson('/api/drafts')).results;
+      draftEntryForm.reset();
       draftDateInput.value = getLocalDateValue();
+      draftPlayerInput.value = user.displayName;
+      render();
+      setStatus(`Saved ${formatRecord(wins, losses, ties)} for ${player}.`, 'success');
+    } catch (error) {
+      setStatus(saved ? `Result was saved, but refreshing failed: ${error.message}` : error.message, 'error');
+    } finally {
+      setBusy(false);
     }
-    setStatus(`Saved ${formatRecord(wins, losses, ties)} for ${player}.`, 'success');
   }
 
   async function handleResultsClick(event) {
@@ -377,46 +345,124 @@
     }
 
     const resultId = deleteButton.dataset.draftDelete || '';
-    const results = getDraftResults();
     const result = results.find((entry) => entry.id === resultId);
     if (!result) {
       return;
     }
 
-    const shouldDelete = typeof promptLiveConfirm === 'function'
-      ? await promptLiveConfirm(`Delete ${result.player}'s ${result.setName} result?`, {
-        title: 'Delete draft result?',
-        confirmLabel: 'Delete result',
-      })
-      : window.confirm(`Delete ${result.player}'s ${result.setName} result?`);
+    const shouldDelete = window.confirm(`Delete ${result.player}'s ${result.setName} result?`);
     if (!shouldDelete) {
       return;
     }
 
-    window.CommanderDraftData.save(results.filter((entry) => entry.id !== resultId));
-    setStatus(`Deleted ${result.player}'s ${result.setName} result.`, 'success');
+    setBusy(true);
+    try {
+      await requestJson(`/api/drafts?id=${encodeURIComponent(resultId)}`, { method: 'DELETE' });
+      results = results.filter((entry) => entry.id !== resultId);
+      render();
+      setStatus(`Deleted ${result.player}'s ${result.setName} result.`, 'success');
+    } catch (error) {
+      setStatus(error.message, 'error');
+    } finally {
+      setBusy(false);
+    }
   }
 
-  window.CommanderDraftTracker = {
-    hasView: () => Boolean(draftEntryForm || draftSummaryBody || draftResultsBody),
-    init: () => {
-      if (!draftEntryForm) {
-        return;
+  async function load() {
+    const current = ++generation;
+    setBusy(true);
+    setStatus('Loading draft results...');
+    draftSetStatus.textContent = 'Loading official sets...';
+    const [resultResponse, setResponse, optionsResponse] = await Promise.allSettled([
+      requestJson('/api/drafts'), requestJson('/api/drafts/sets'), requestJson('/api/games/options'),
+    ]);
+    if (current !== generation) return;
+    if (resultResponse.status === 'fulfilled') {
+      results = resultResponse.value.results;
+      render();
+      setStatus(browserStorageError || (browserResults.length ? `${browserResults.length} older browser result(s) available to import.` : ''), browserStorageError ? 'error' : 'muted');
+    } else {
+      setStatus(`Unable to load draft results: ${resultResponse.reason.message}`, 'error');
+    }
+    if (setResponse.status === 'fulfilled') {
+      officialSets = setResponse.value.sets;
+      draftSetStatus.textContent = `${officialSets.length} draftable sets`;
+      draftSetStatus.className = 'status-muted';
+      updateFilterOptions(results);
+    } else {
+      draftSetStatus.textContent = `Unable to load sets: ${setResponse.reason.message} Refresh to retry.`;
+      draftSetStatus.className = 'status-error';
+    }
+    if (optionsResponse.status === 'fulfilled') {
+      playerOptions = optionsResponse.value.players || [];
+    } else {
+      setStatus(`Player suggestions unavailable: ${optionsResponse.reason.message}`, 'error');
+    }
+    setBusy(false);
+  }
+
+  async function importBrowserResults() {
+    if (!browserResults.length || !user || busy) return;
+    setBusy(true);
+    let imported = 0;
+    try {
+      for (const [index, result] of browserResults.entries()) {
+        await requestJson('/api/drafts', {
+          method: 'POST',
+          body: JSON.stringify({
+            ...result, setCode: result.setCode || '',
+            wins: Number(result.wins), losses: Number(result.losses), ties: Number(result.ties), placement: Number(result.placement),
+            legacyId: String(result.id || `draft-result-${index}`),
+          }),
+        });
+        imported += 1;
       }
-      if (draftDateInput && !draftDateInput.value) {
-        draftDateInput.value = getLocalDateValue();
-      }
-      draftEntryForm.addEventListener('submit', handleEntrySubmit);
-      draftResultsBody?.addEventListener('click', handleResultsClick);
-      draftFilterPlayer?.addEventListener('change', render);
-      draftFilterSet?.addEventListener('input', render);
-      draftClearFiltersButton?.addEventListener('click', () => {
-        if (draftFilterPlayer) draftFilterPlayer.value = '';
-        if (draftFilterSet) draftFilterSet.value = '';
-        render();
-      });
-      void loadOfficialSets();
-    },
-    render,
-  };
+      results = (await requestJson('/api/drafts')).results;
+      render();
+      setStatus(`Imported ${imported} browser result(s). Original browser data remains unchanged.`, 'success');
+    } catch (error) {
+      setStatus(`Imported ${imported} of ${browserResults.length}; import stopped: ${error.message}. Browser data remains unchanged.`, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  draftDateInput.value = getLocalDateValue();
+  draftEntryForm.addEventListener('submit', handleEntrySubmit);
+  draftResultsBody.addEventListener('click', handleResultsClick);
+  draftFilterPlayer.addEventListener('change', render);
+  draftFilterSet.addEventListener('input', render);
+  draftClearFiltersButton.addEventListener('click', () => {
+    draftFilterPlayer.value = '';
+    draftFilterSet.value = '';
+    render();
+  });
+  importButton.addEventListener('click', importBrowserResults);
+  window.CommanderLookupMenu.attach(draftPlayerInput, () => [...new Set([user?.displayName, ...playerOptions, ...results.map((result) => result.player)].filter(Boolean))]);
+  window.CommanderLookupMenu.attach(draftSetInput, () => officialSets.map((set) => set.name));
+  window.CommanderLookupMenu.attach(draftFilterSet, () => [...new Set([...officialSets.map((set) => set.name), ...results.map((result) => result.setName)])]);
+  try {
+    const saved = JSON.parse(localStorage.getItem('commanderTrackerGames') || '{}');
+    browserResults = Array.isArray(saved.draftResults) ? saved.draftResults : [];
+    importButton.hidden = !browserResults.length;
+  } catch (error) {
+    browserStorageError = `Unable to read older browser results: ${error.message}`;
+  }
+  setBusy(true);
+  setStatus('Checking login...');
+  window.addEventListener('commander:auth', (event) => {
+    user = event.detail?.user || null;
+    if (!user) {
+      generation += 1;
+      results = [];
+      officialSets = [];
+      render();
+      setBusy(true);
+      draftSetStatus.textContent = 'Log in to load official sets.';
+      setStatus('Log in to view and save draft results.');
+      return;
+    }
+    draftPlayerInput.value = user.displayName;
+    void load();
+  });
 })();

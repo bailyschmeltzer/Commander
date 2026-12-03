@@ -1,5 +1,8 @@
 (function () {
-  const api = window.CommanderBuilderPage;
+  const escapeText = (value) => String(value ?? '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  const api = { escapeHtml: escapeText, compareTextValues, getCommanderIdentityLabel, buildCommanderDisplayHtml };
   const form = document.getElementById('commander-builder-form');
   const keywordSearch = document.getElementById('commander-builder-keyword-search');
   const keywordSelection = document.getElementById('commander-builder-keyword-selection');
@@ -14,7 +17,7 @@
   const identityCopy = document.getElementById('commander-builder-identity-copy');
   const keywordPanel = document.getElementById('commander-builder-keyword-panel');
 
-  if (!api || !form) {
+  if (!form) {
     return;
   }
 
@@ -196,89 +199,35 @@
     updateControls();
   }
 
-  function loadCache() {
-    const raw = api.readLocalStorageValue(api.cacheStorageKey);
-    const cache = api.parseJsonSafe(raw || '{}', {});
-    return cache && typeof cache === 'object' ? cache : {};
-  }
-
-  function saveCache(key, cards) {
-    if (!key) {
-      return;
+  async function requestJson(url, fallbackMessage) {
+    let response;
+    try {
+      response = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
+    } catch {
+      throw new Error('Unable to reach the commander service.');
     }
-    const cache = loadCache();
-    cache[key] = {
-      fetchedAt: Date.now(),
-      totalCards: Number.isFinite(Number(cards?.totalCards)) ? Number(cards.totalCards) : 0,
-    };
-    api.writeLocalStorageValue(api.cacheStorageKey, JSON.stringify(cache));
-  }
-
-  function getCachedCards(key, { allowExpired = false } = {}) {
-    if (!key) {
-      return null;
+    let body = null;
+    try {
+      body = await response.json();
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
     }
-    const entry = loadCache()[key];
-    if (!entry || !Number.isFinite(Number(entry.totalCards))) {
-      return null;
-    }
-    const fetchedAt = Number(entry.fetchedAt || 0);
-    const isFresh = Number.isFinite(fetchedAt) && (Date.now() - fetchedAt) < api.cacheTtlMs;
-    if (!allowExpired && !isFresh) {
-      return null;
-    }
-    return { totalCards: Number(entry.totalCards) };
+    if (response.status === 401) throw new Error('Log in to use the commander builder.');
+    if (!response.ok) throw new Error(body?.error || fallbackMessage);
+    return body;
   }
 
   async function fetchSelection(query) {
-    const queryKey = getQueryKey(query);
-    const cachedSummary = getCachedCards(queryKey);
-    const staleSummary = getCachedCards(queryKey, { allowExpired: true });
-    let response;
-    try {
-      const requestUrl = new URL(api.commanderBuilderEndpoint, window.location.origin);
-      requestUrl.searchParams.set('mode', query?.mode === 'keywords' || query?.mode === 'both' ? 'keywords' : 'identity');
-      if (query?.mode === 'keywords' || query?.mode === 'both') {
-        (query.keywords || []).forEach((keyword) => requestUrl.searchParams.append('keyword', keyword));
-        if (query.identity) {
-          requestUrl.searchParams.set('identity', query.identity);
-        }
-      } else {
-        requestUrl.searchParams.set('identity', query?.identity || '');
-      }
-      requestUrl.searchParams.set('_', String(Date.now()));
-      response = await fetch(requestUrl.toString(), { cache: 'no-store' });
-    } catch (error) {
-      if (staleSummary) {
-        throw new Error('Unable to refresh the commander pick right now. Try again in a moment.');
-      }
-      throw error;
-    }
-    if (!response.ok) {
-      let message = `Request failed (${response.status})`;
-      try {
-        const errorBody = await response.json();
-        if (errorBody?.detail) {
-          message = `${errorBody.error || 'Request failed'} ${errorBody.detail}`.trim();
-        } else if (errorBody?.error) {
-          message = errorBody.error;
-        }
-      } catch {}
-      throw new Error(message);
-    }
-    const payload = await response.json();
-    const selectedCard = payload?.card && payload.card.name && payload.card.scryfallUri ? payload.card : null;
-    const totalCards = Number.isFinite(Number(payload?.totalCards))
-      ? Number(payload.totalCards)
-      : Number(cachedSummary?.totalCards || staleSummary?.totalCards || 0);
-    saveCache(queryKey, { totalCards });
+    const url = new URL('/api/commanders', window.location.origin);
+    const useKeywords = query?.mode === 'keywords' || query?.mode === 'both';
+    url.searchParams.set('mode', useKeywords ? 'keywords' : 'identity');
+    if (query?.identity) url.searchParams.set('identity', query.identity);
+    if (useKeywords) (query.keywords || []).forEach((keyword) => url.searchParams.append('keyword', keyword));
+    const payload = await requestJson(url, 'Unable to load commanders right now.');
     return {
-      card: selectedCard,
-      totalCards,
-      source: 'network',
-      identity: String(payload?.identity || query?.identity || '').trim().toLowerCase(),
-      keywords: Array.isArray(payload?.keywords) ? payload.keywords : (query?.keywords || []),
-      mode: query?.mode || (payload?.mode === 'keywords' ? 'keywords' : 'identity'),
+      card: payload?.card?.name && payload.card.scryfallUri ? payload.card : null,
+      totalCards: Number(payload?.totalCards) || 0,
+      source: payload?.source || 'network',
     };
   }
 
@@ -290,12 +239,9 @@
     const seen = new Set();
     return (Array.isArray(payload?.keywordAbilities) ? payload.keywordAbilities : [])
       .map((name) => ({ name: normalizeKeyword(name), category: 'ability' }))
-      .filter(({ name }) => name)
       .filter(({ name }) => {
         const key = name.toLowerCase();
-        if (seen.has(key)) {
-          return false;
-        }
+        if (!name || seen.has(key)) return false;
         seen.add(key);
         return true;
       })
@@ -367,16 +313,10 @@
     keywordErrorMessage = '';
     renderKeywordCatalog();
     try {
-      const requestUrl = new URL(api.keywordsEndpoint, window.location.origin);
-      requestUrl.searchParams.set('_', String(Date.now()));
-      const response = await fetch(requestUrl.toString(), { cache: 'no-store' });
-      if (!response.ok) {
-        throw new Error(`Unable to load keywords (${response.status}).`);
-      }
-      keywordCatalog = buildKeywordCatalog(await response.json());
+      keywordCatalog = buildKeywordCatalog(await requestJson('/api/keywords', 'Unable to load the keyword catalog right now.'));
       keywordsLoaded = true;
     } catch (error) {
-      keywordErrorMessage = error instanceof Error ? error.message : 'Unable to load keyword catalog right now.';
+      keywordErrorMessage = error instanceof Error ? error.message : 'Unable to load the keyword catalog right now.';
     } finally {
       keywordsLoading = false;
       renderKeywordCatalog();
@@ -449,7 +389,8 @@
     const faceCards = Array.isArray(card.cardFaces) ? card.cardFaces : [];
     const sources = [card.imageUri, card.imageLargeUri, card.imagePngUri,
       ...faceCards.flatMap((face) => [face.imageUri, face.imageLargeUri, face.imagePngUri])];
-    return [...new Set(sources.map((value) => String(value || '').trim()).filter(Boolean))];
+    return [...new Set(sources.map((value) => String(value || '').trim()).filter(Boolean))]
+      .map((value) => `/api/commander-image?url=${encodeURIComponent(value)}`);
   }
 
   function attachImageFallback(card) {
@@ -507,11 +448,7 @@
     const fallbackFace = faceCards[0] || null;
     const rulesText = String(card.oracleText || fallbackFace?.oracleText || '').trim();
     const statsLine = getStatsLine(card) || getStatsLine(fallbackFace);
-    const sourceLabel = source === 'network'
-      ? 'Live Scryfall pool'
-      : source === 'cache'
-        ? 'Cached pool from this device'
-        : 'Cached pool from this device due to a fetch issue';
+    const sourceLabel = 'Live Scryfall pool';
     const imageMarkup = safeImageUri
       ? `<div class="commander-builder-media"><img class="commander-builder-image" src="${safeImageUri}" alt="${safeName}" loading="lazy" /></div>`
       : '';
@@ -675,6 +612,7 @@
   }
 
   window.CommanderBuilderController = {
+    hasView: () => Boolean(form),
     getCriteriaLabel,
     getIdleCount,
     getIdlePlaceholder,
@@ -749,6 +687,12 @@
 
   rerollButton?.addEventListener('click', () => {
     rerollCard();
+  });
+
+  window.addEventListener('commander:auth', () => {
+    if (keywordsLoaded) return;
+    keywordErrorMessage = '';
+    render();
   });
 
   render();

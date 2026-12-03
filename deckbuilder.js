@@ -1,9 +1,125 @@
 (function () {
+  function linkDeckListToDeck(deck) {
+    const commanderKey = getCommanderEquivalenceKey({
+      name: deck?.commander?.name || '',
+      oracleId: deck?.commander?.oracleId || '',
+    });
+    if (!commanderKey) {
+      return;
+    }
+
+    const deckLists = loadDeckLists().map(normalizeDeckListEntry).filter(Boolean);
+    let changed = false;
+    const linkedDeckLists = deckLists.map((entry) => {
+      const entryCommanderKey = getCommanderEquivalenceKey({
+        name: entry.commander,
+        oracleId: entry.commanderOracleId,
+      });
+      if (entryCommanderKey !== commanderKey) {
+        return entry;
+      }
+      if (entry.deckId === deck.id) {
+        return entry;
+      }
+      changed = true;
+      return {
+        ...entry,
+        deckId: deck.id,
+      };
+    });
+
+    if (changed) {
+      saveDeckLists(linkedDeckLists);
+    }
+  }
+
+  function applyDeckOwnership(nextDeck) {
+    const normalizedDeck = normalizeDeckRecord(nextDeck);
+    if (!normalizedDeck) {
+      return null;
+    }
+
+    return normalizedDeck;
+  }
+
+  function isDeckUsedInGame(deck) {
+    if (!deck?.id) return false;
+    const deckOracleId = String(deck.commander?.oracleId || '').trim().toLowerCase();
+    const deckNameKey = getIdentityKey(deck.commander?.name || '');
+    const ownerKey = getIdentityKey(deck.owner || '');
+    if (!deckNameKey) return false;
+
+    const commanderMatchesDl = (dl) => {
+      const dlOracleId = String(dl.commanderOracleId || '').trim().toLowerCase();
+      const dlNameKey = getIdentityKey(dl.commander || '');
+      return (deckOracleId && dlOracleId && deckOracleId === dlOracleId)
+        || (deckNameKey && dlNameKey && deckNameKey === dlNameKey);
+    };
+
+    // Check deckLists (games registered with a deck URL)
+    if (loadDeckLists().some((dl) => commanderMatchesDl(dl) && (!ownerKey || getIdentityKey(dl.owner || '') === ownerKey))) {
+      return true;
+    }
+
+    // Check game rows (games registered without a deck URL)
+    return loadGames().some((game) =>
+      getGameRows(game).some((row) => {
+        const rowNameKey = getIdentityKey(row.commander || '');
+        const rowOwnerKey = getIdentityKey(row.player || '');
+        return rowNameKey === deckNameKey && (!ownerKey || rowOwnerKey === ownerKey);
+      })
+    );
+  }
+
+  async function fetchDeckCardsByNamesBulk(names) {
+    const normalizedNames = Array.isArray(names)
+      ? names.map((value) => String(value || '').trim()).filter(Boolean)
+      : [];
+
+    if (!normalizedNames.length) {
+      return new Map();
+    }
+
+    throw new Error('Bulk card lookup is unavailable while the backend is being rebuilt.');
+  }
+
+  function getDeckCardRulesText(card) {
+    if (!card || typeof card !== 'object') {
+      return '';
+    }
+
+    const directRulesText = String(card.oracleText || '').trim();
+    if (directRulesText) {
+      return directRulesText;
+    }
+
+    const firstFace = Array.isArray(card.cardFaces) ? card.cardFaces[0] : null;
+    return String(firstFace?.oracleText || '').trim();
+  }
+
+  function getDeckCardStatLine(card) {
+    const firstFace = Array.isArray(card.cardFaces) ? card.cardFaces[0] : null;
+    const power = String(card.power || firstFace?.power || '').trim();
+    const toughness = String(card.toughness || firstFace?.toughness || '').trim();
+    const loyalty = String(card.loyalty || firstFace?.loyalty || '').trim();
+    const defense = String(card.defense || firstFace?.defense || '').trim();
+
+    if (power && toughness) {
+      return `${power} / ${toughness}`;
+    }
+    if (loyalty) {
+      return `Loyalty: ${loyalty}`;
+    }
+    if (defense) {
+      return `Defense: ${defense}`;
+    }
+    return '';
+  }
+
   const allowsMultipleCopies = (card) => window.CommanderDeckRules.allowsMultipleCopies(card);
   const getCardOracleTexts = (card) => window.CommanderDeckRules.getCardOracleTexts(card);
   const DECK_BUILDER_SELECTED_CARD_STORAGE_KEY = 'deckBuilderSelectedCardDraft';
   const DECK_BUILDER_META_SAVE_DEBOUNCE_MS = 120;
-  const DECK_CARD_ARTS_ENDPOINT = '/api/deck-card-arts';
   const BASIC_LAND_NAMES = ['Plains', 'Island', 'Swamp', 'Mountain', 'Forest', 'Wastes'];
   const DECK_BUILDER_HOLD_REPEAT_START_DELAY_MS = 1000;
   const DECK_BUILDER_HOLD_REPEAT_INTERVAL_MS = 90;
@@ -75,7 +191,6 @@
   let deckBuilderCommanderPrefill = '';
   const deckBuilderArtOptionsCache = new Map();
   const deckBuilderUndoStacks = {};
-  const hydratedDeckIds = new Set();
   let deckBuilderBasicLandWarmPromise = null;
   let deckBuilderHoldTimerId = null;
   let deckBuilderHoldIntervalId = null;
@@ -229,47 +344,6 @@
     if (curveSlot && deckBuilderManaCurve) curveSlot.appendChild(deckBuilderManaCurve);
   }
 
-  async function hydrateDeckCardStats(deck) {
-    if (!deck?.id || hydratedDeckIds.has(deck.id)) return;
-    hydratedDeckIds.add(deck.id);
-    const mightHaveStats = (card) => /creature|planeswalker|battle/i.test(card?.typeLine || '');
-    const isMissingStats = (card) => !card?.power && !card?.toughness && !card?.loyalty && !card?.defense;
-    const toRefresh = [];
-    if (deck.commander && mightHaveStats(deck.commander) && isMissingStats(deck.commander)) {
-      toRefresh.push({ type: 'commander', card: deck.commander, index: -1 });
-    }
-    (deck.cards || []).forEach((card, index) => {
-      if (mightHaveStats(card) && isMissingStats(card)) toRefresh.push({ type: 'card', card, index });
-    });
-    if (!toRefresh.length) return;
-    let bulkMap;
-    try {
-      bulkMap = await fetchDeckCardsByNamesBulk(toRefresh.map(({ card }) => card.name));
-    } catch (error) {
-      return;
-    }
-    const latestDeck = ensureActiveDeckBuilderRecord();
-    if (!latestDeck || latestDeck.id !== deck.id) return;
-    const nextCommander = latestDeck.commander ? { ...latestDeck.commander } : null;
-    const nextCards = (latestDeck.cards || []).map((card) => ({ ...card }));
-    let updated = false;
-    toRefresh.forEach(({ type, card, index }) => {
-      const fresh = bulkMap.get(getIdentityKey(card.name));
-      if (!fresh || (!fresh.power && !fresh.toughness && !fresh.loyalty && !fresh.defense)) return;
-      const target = type === 'commander' ? nextCommander : nextCards.find((entry) => entry.id === card.id);
-      if (!target) return;
-      Object.assign(target, {
-        power: fresh.power,
-        toughness: fresh.toughness,
-        loyalty: fresh.loyalty,
-        defense: fresh.defense,
-        cardFaces: fresh.cardFaces,
-      });
-      updated = true;
-    });
-    if (updated) persistDeckBuilderRecord({ ...latestDeck, commander: nextCommander, cards: nextCards }, 'Card stats refreshed.', 'muted', { skipUndo: true });
-  }
-
   function queueDeckBuilderMetaSave() {
     const deck = ensureActiveDeckBuilderRecord();
     if (!deck) return;
@@ -320,8 +394,8 @@
     return normalizeDeckRecord({
       id: generateId(),
       name: 'Untitled Deck',
-      owner: getCurrentSyncDisplayName(),
-      ownerUserId: getCurrentSyncUserId(),
+      owner: '',
+      ownerUserId: '',
       commander: null,
       secondCommander: null,
       cards: [],
@@ -341,7 +415,7 @@
       deckBuilderAccessBadge.textContent = isReadOnly ? 'Read-only' : '';
     }
     if (deckBuilderNameInput) deckBuilderNameInput.disabled = isReadOnly;
-    if (deckBuilderOwnerInput) deckBuilderOwnerInput.disabled = isReadOnly || !isCurrentSyncUserAdmin();
+    if (deckBuilderOwnerInput) deckBuilderOwnerInput.disabled = true;
     if (deckBuilderPowerInput) deckBuilderPowerInput.disabled = isReadOnly;
     if (deckBuilderInRotationInput) deckBuilderInRotationInput.disabled = isReadOnly;
     if (deckBuilderSearchInput) deckBuilderSearchInput.disabled = isReadOnly;
@@ -664,7 +738,7 @@
   async function addBasicLandToDeck(landName) {
     return queueDeckBuilderMutation(async () => {
       const deck = ensureActiveDeckBuilderRecord({ createIfMissing: true });
-      if (!deck) return;
+      if (!deck || !canCurrentUserEditDeck(deck)) return;
       let card = deckBuilderCardCache.get(landName.toLowerCase());
       if (!card) {
         await warmDeckBuilderBasicLandCache();
@@ -709,23 +783,7 @@
     const oracleId = String(card?.oracleId || '').trim();
     const name = String(card?.name || '').trim();
     if (!oracleId && !name) return [];
-
-    const query = new URLSearchParams();
-    if (oracleId) query.set('oracleId', oracleId);
-    if (name) query.set('name', name);
-    const response = await fetch(`${DECK_CARD_ARTS_ENDPOINT}?${query.toString()}`, { cache: 'no-store' });
-    if (!response.ok) {
-      let message = `Request failed (${response.status})`;
-      try {
-        const payload = await response.json();
-        if (payload?.detail) message = `${payload.error || message} ${payload.detail}`.trim();
-        else if (payload?.error) message = payload.error;
-      } catch (error) {
-      }
-      throw new Error(message);
-    }
-    const payload = await response.json();
-    return Array.isArray(payload?.prints) ? payload.prints : [];
+    throw new Error('Card art lookup is unavailable while the backend is being rebuilt.');
   }
 
   function getDeckBuilderArtCacheKey(card) {
@@ -1462,26 +1520,7 @@
       return [];
     }
 
-    const response = await fetch(`${TOKEN_SEARCH_ENDPOINT}?q=${encodeURIComponent(query)}`, {
-      cache: 'no-store',
-    });
-
-    if (!response.ok) {
-      let message = `Request failed (${response.status})`;
-      try {
-        const payload = await response.json();
-        if (payload?.detail) {
-          message = `${payload.error || message} ${payload.detail}`.trim();
-        } else if (payload?.error) {
-          message = payload.error;
-        }
-      } catch (error) {
-      }
-      throw new Error(message);
-    }
-
-    const payload = await response.json();
-    return Array.isArray(payload?.results) ? payload.results.map((value) => String(value || '').trim()).filter(Boolean) : [];
+    throw new Error('Token search is unavailable while the backend is being rebuilt.');
   }
 
   async function runDeckBuilderTokenSearch(query) {
@@ -2004,7 +2043,7 @@
       deckBuilderHasUnsavedChanges = true;
       updateDeckBuilderSaveButton();
       window.history.replaceState({}, '', getDeckBuilderHref(newDeck.id));
-      setDeckBuilderSaveStatus('Started a new deck. Press Save Deck to keep it.', 'neutral');
+      setDeckBuilderSaveStatus(getDeckReadOnlyMessage(newDeck), 'error');
       return newDeck;
     }
 
@@ -2132,18 +2171,6 @@
     flashDeckBuilderSaveConfirmation('✓ Deck saved.');
     updateDeckBuilderSaveButton();
 
-    if (syncQueueTimer) {
-      clearTimeout(syncQueueTimer);
-      syncQueueTimer = null;
-    }
-    if (hasSyncCredentials() && !syncConflictInfo) {
-      try {
-        await pushCloudState();
-        flashDeckBuilderSaveConfirmation('✓ Deck saved and synced.');
-      } catch (_) {
-        setDeckBuilderSaveStatus('Deck saved locally. Cloud sync will retry.', 'muted');
-      }
-    }
   }
 
   function formatCommanderBuilderRichText(value) {
@@ -2511,7 +2538,7 @@
         const basicRows = [...basicGroups.values()].map(({ name, cards }) => renderBasicLandRow(name, cards)).join('');
         const nonBasicRows = renderDeckGroupCardRows(nonBasics, { deck, isIllegalCard, isReadOnly });
         const quickAddButtons = BASIC_LAND_NAMES.map((name) =>
-          `<button type="button" class="secondary-button deck-land-quick-add" data-add-basic="${escapeHtml(name)}">${escapeHtml(name)}</button>`
+          `<button type="button" class="secondary-button deck-land-quick-add" data-add-basic="${escapeHtml(name)}"${isReadOnly ? ' disabled' : ''}>${escapeHtml(name)}</button>`
         ).join('');
         return `
         <section class="deck-builder-group">
@@ -2538,7 +2565,7 @@
 
     const landGroupExists = groups.some((group) => group.type === 'Land');
     const quickAddButtons = BASIC_LAND_NAMES.map((name) =>
-      `<button type="button" class="secondary-button deck-land-quick-add" data-add-basic="${escapeHtml(name)}">${escapeHtml(name)}</button>`
+      `<button type="button" class="secondary-button deck-land-quick-add" data-add-basic="${escapeHtml(name)}"${isReadOnly ? ' disabled' : ''}>${escapeHtml(name)}</button>`
     ).join('');
     const landQuickAddSection = landGroupExists ? '' : `
     <section class="deck-builder-group">
@@ -2650,7 +2677,6 @@
     renderDeckBuilderBreakdown(deck);
     renderDeckBuilderSearchResults();
     renderDeckBuilderTokenSearchResults();
-    hydrateDeckCardStats(deck);
 
     if (prefilledCommanderName && !deck.commander && canCurrentUserEditDeck(deck)) {
       fetchDeckCardByName(prefilledCommanderName).then((card) => {
@@ -3347,6 +3373,10 @@
   discardButton?.addEventListener('click', async () => {
     const deck = activeDeckBuilderRecord;
     if (!deck?.id) return;
+    if (!canCurrentUserEditDeck(deck)) {
+      setDeckBuilderSaveStatus(getDeckReadOnlyMessage(deck), 'error');
+      return;
+    }
     const confirmed = await promptLiveConfirm(`Delete "${deck.name}"? This cannot be undone.`, {
       title: 'Delete deck',
       confirmLabel: 'Delete deck',
@@ -3355,15 +3385,6 @@
     saveDecks(loadDecks().filter((entry) => entry.id !== deck.id));
     activeDeckBuilderId = '';
     activeDeckBuilderRecord = null;
-    if (syncQueueTimer) {
-      clearTimeout(syncQueueTimer);
-      syncQueueTimer = null;
-    }
-    try {
-      await pushCloudState();
-    } catch (_) {
-      // Local deletion is already saved; cloud sync can retry later.
-    }
     window.location.href = 'decklists.html';
   });
 
