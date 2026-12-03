@@ -157527,6 +157527,253 @@
         "Andrew",
         "Baily"
       ]
+    },
+    {
+      "date": "2026-12-02",
+      "finishOrder": [
+        "Tyler",
+        "Baily",
+        "Greg",
+        "Lawrence",
+        "Sevin"
+      ],
+      "id": "00490602-8100-48d8-a388-b51aabd2725a",
+      "liveSummary": {
+        "alternateLoseConditions": [],
+        "alternateWinCondition": "",
+        "durationMinutes": null,
+        "eventCount": null,
+        "firstBlood": {
+          "actorCommander": "Queen Marchesa",
+          "actorPlayer": "Baily",
+          "targetPlayer": "",
+          "turnNumber": 3
+        },
+        "recordStats": {
+          "fastestElimination": {
+            "commander": "",
+            "date": "2026-12-02",
+            "holder": "",
+            "notes": "Sevin was eliminated on turn 6.",
+            "numericValue": 6,
+            "source": "game",
+            "value": "6"
+          }
+        },
+        "startingPlayer": "",
+        "turnNumber": 11
+      },
+      "notes": "Ms. B drawing cards and countering spells like crazy won with an alternate win con from cards in hand",
+      "playerCommanders": [
+        {
+          "commander": "Kastral, the Windcrested",
+          "player": "Lawrence"
+        },
+        {
+          "commander": "Queen Marchesa",
+          "player": "Baily"
+        },
+        {
+          "commander": "Ms. Bumbleflower",
+          "player": "Tyler"
+        },
+        {
+          "commander": "Namor the Sub-Mariner",
+          "player": "Greg"
+        },
+        {
+          "commander": "The Great Goblin",
+          "player": "Sevin"
+        }
+      ],
+      "playerRows": [
+        {
+          "commander": "Kastral, the Windcrested",
+          "commanderRaw": "Kastral, the Windcrested",
+          "deckCommander": "",
+          "deckId": "",
+          "deckName": "",
+          "killed": [],
+          "kills": 0,
+          "place": 4,
+          "player": "Lawrence",
+          "turnKilled": 7
+        },
+        {
+          "commander": "Queen Marchesa",
+          "commanderRaw": "Queen Marchesa",
+          "deckCommander": "Queen Marchesa",
+          "deckId": "ae030637-4a9e-499d-8397-1472ddd4ca0a",
+          "deckName": "Nox",
+          "killed": [
+            "Sevin",
+            "Greg"
+          ],
+          "kills": 2,
+          "place": 2,
+          "player": "Baily",
+          "turnKilled": 11
+        },
+        {
+          "commander": "Ms. Bumbleflower",
+          "commanderRaw": "Ms. Bumbleflower",
+          "deckCommander": "Ms. Bumbleflower",
+          "deckId": "27c138b9-f785-488c-bcb6-48d3d59e520b",
+          "deckName": "Ms. Bumbleflower",
+          "killed": [
+            "Baily"
+          ],
+          "kills": 1,
+          "place": 1,
+          "player": "Tyler",
+          "turnKilled": null
+        },
+        {
+          "commander": "Namor the Sub-Mariner",
+          "commanderRaw": "Namor the Sub-Mariner",
+          "deckCommander": "Namor the Sub-Mariner",
+          "deckId": "07b7c4bb-5120-4a44-8255-fa8a6de4dab6",
+          "deckName": "Namorfolk",
+          "killed": [],
+          "kills": 0,
+          "place": 3,
+          "player": "Greg",
+          "turnKilled": 11
+        },
+        {
+          "commander": "The Great Goblin",
+          "commanderRaw": "The Great Goblin",
+          "deckCommander": "The Great Goblin",
+          "deckId": "a227e1ee-6658-472b-a8ff-b1269f102959",
+          "deckName": "Amass Goblins",
+          "killed": [],
+          "kills": 0,
+          "place": 5,
+          "player": "Sevin",
+          "turnKilled": 6
+        }
+      ],
+      "players": [
+        "Lawrence",
+        "Baily",
+        "Tyler",
+        "Greg",
+        "Sevin"
+      ]
+    },
+    {
+      "date": "2026-12-02",
+      "finishOrder": [
+        "Sevin",
+        "Lawrence",
+        "Tyler",
+        "Greg"
+      ],
+      "id": "dd3438fe-9419-4726-bb67-5547cf8f9508",
+      "liveSummary": {
+        "alternateLoseConditions": [],
+        "alternateWinCondition": "",
+        "durationMinutes": null,
+        "eventCount": null,
+        "firstBlood": {
+          "actorCommander": "Mm'menon, the Right Hand",
+          "actorPlayer": "Sevin",
+          "targetPlayer": "",
+          "turnNumber": 4
+        },
+        "recordStats": {
+          "fastestElimination": {
+            "commander": "",
+            "date": "2026-12-02",
+            "holder": "",
+            "notes": "Greg was eliminated on turn 6.",
+            "numericValue": 6,
+            "source": "game",
+            "value": "6"
+          }
+        },
+        "startingPlayer": "",
+        "turnNumber": 8
+      },
+      "notes": "Jellyfish + nettlecyst = commander damage knockouts",
+      "playerCommanders": [
+        {
+          "commander": "Mm'menon, the Right Hand",
+          "player": "Sevin"
+        },
+        {
+          "commander": "Isshin, Two Heavens as One",
+          "player": "Lawrence"
+        },
+        {
+          "commander": "Zimone, Infinite Analyst",
+          "player": "Tyler"
+        },
+        {
+          "commander": "Zimone, Mystery Unraveler",
+          "player": "Greg"
+        }
+      ],
+      "playerRows": [
+        {
+          "commander": "Mm'menon, the Right Hand",
+          "commanderRaw": "Mm'menon, the Right Hand",
+          "deckCommander": "Mm'menon, the Right Hand",
+          "deckId": "4fd3cc71-c1dc-4c50-9830-8fb7ce4d7771",
+          "deckName": "Mm'menon Artifacts",
+          "killed": [
+            "Greg",
+            "Tyler",
+            "Lawrence"
+          ],
+          "kills": 3,
+          "place": 1,
+          "player": "Sevin",
+          "turnKilled": null
+        },
+        {
+          "commander": "Isshin, Two Heavens as One",
+          "commanderRaw": "Isshin, Two Heavens as One",
+          "deckCommander": "",
+          "deckId": "",
+          "deckName": "",
+          "killed": [],
+          "kills": 0,
+          "place": 2,
+          "player": "Lawrence",
+          "turnKilled": 8
+        },
+        {
+          "commander": "Zimone, Infinite Analyst",
+          "commanderRaw": "Zimone, Infinite Analyst",
+          "deckCommander": "Zimone, Infinite Analyst",
+          "deckId": "ddb22ece-9499-4d89-b367-f247d32e81e7",
+          "deckName": "Zimone",
+          "killed": [],
+          "kills": 0,
+          "place": 3,
+          "player": "Tyler",
+          "turnKilled": 7
+        },
+        {
+          "commander": "Zimone, Mystery Unraveler",
+          "commanderRaw": "Zimone, Mystery Unraveler",
+          "deckCommander": "Zimone, Mystery Unraveler",
+          "deckId": "f5549554-8b97-4369-904e-93d5c15362d9",
+          "deckName": "Jump Scare",
+          "killed": [],
+          "kills": 0,
+          "place": 4,
+          "player": "Greg",
+          "turnKilled": 6
+        }
+      ],
+      "players": [
+        "Sevin",
+        "Lawrence",
+        "Tyler",
+        "Greg"
+      ]
     }
   ],
   "powerLevels": {
@@ -157779,7 +158026,7 @@
       "value": "72"
     }
   ],
-  "revision": 3899,
-  "updatedAt": "2026-11-19T16:35:34.685Z",
-  "updatedBy": "Baily"
+  "revision": 3901,
+  "updatedAt": "2026-12-03T04:01:16.629Z",
+  "updatedBy": "Sevin"
 }
