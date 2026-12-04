@@ -4,7 +4,7 @@ import { ScryfallError, lookupCardName } from './commanders-service.mjs';
 const MAX_PLAYERS = 12;
 
 // Commanders already in saved games are trusted; anything new must be a real card on Scryfall.
-async function verifyCommanders(rows, knownCommanders, lookupCard) {
+export async function verifyCommanders(rows, knownCommanders, lookupCard) {
   const known = new Set(knownCommanders.map((name) => name.toLowerCase()));
   const resolved = new Map();
   for (const row of rows) {

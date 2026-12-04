@@ -30,18 +30,39 @@ const liveSourceTitle = document.getElementById('live-source-title');
 const liveSourceCopy = document.getElementById('live-source-copy');
 const liveSourceOptions = document.getElementById('live-source-options');
 const liveSourceCancelButton = document.getElementById('live-source-cancel');
+const liveSetupFields = document.getElementById('live-setup-fields');
+const liveStorageNotice = document.getElementById('live-storage-notice');
+const liveStorageStatus = document.getElementById('live-storage-status');
+const liveStorageRetry = document.getElementById('live-storage-retry');
+const liveImportLegacy = document.getElementById('live-import-legacy');
+const liveDownloadRecovery = document.getElementById('live-download-recovery');
+const liveFindRecovery = document.getElementById('live-find-recovery');
+const liveUseServer = document.getElementById('live-use-server');
 
 let liveSetupFirstPlayerId = null;
 let liveStartingLifeManuallySet = false;
 let liveGameCompletionInFlight = false;
+let liveSetupInFlight = false;
 let liveHoldTimerId = null;
 let liveHoldIntervalId = null;
 let liveHoldRepeated = false;
 let liveSourcePromptResolver = null;
+let liveUser = null;
+let liveRevision = null;
+let liveReady = false;
+let liveBlocked = false;
+let liveDirty = false;
+let liveSavePromise = null;
+let liveSaveTimer = null;
+let liveSession = 0;
+let liveRecoveryKey = '';
+let liveRecoverySnapshot = null;
+let liveRecoveryConflict = false;
 const LIVE_HOLD_REPEAT_START_DELAY_MS = 1000;
 const LIVE_HOLD_REPEAT_INTERVAL_MS = 90;
 const LIVE_HOLD_ADJUSTMENT_STEP = 5;
 const LIVE_HOLD_ADJUSTMENT_INTERVAL_MS = 170;
+const LIVE_MAX_PLAYERS = 6;
 
 if (liveGameStatus) {
   liveGameStatus.setAttribute('role', 'status');
@@ -57,6 +78,215 @@ if (liveEventLog) {
 
 let liveMeasurementTimerId = null;
 
+function setLiveStorageStatus(message, error = false, retry = false) {
+  liveStorageStatus.textContent = message;
+  liveStorageNotice.classList.toggle('is-error', error);
+  liveStorageRetry.hidden = !retry;
+  liveDownloadRecovery.hidden = !error || !liveRecoverySnapshot;
+  liveUseServer.hidden = !liveRecoveryConflict;
+}
+
+function updateLiveAvailability() {
+  const unavailable = !liveReady || liveBlocked || liveGameCompletionInFlight || liveSetupInFlight;
+  liveSetupFields.disabled = unavailable || Boolean(activeGameState);
+  if (activeGameState) liveImportLegacy.hidden = true;
+  livePlayerGrid.inert = unavailable;
+  liveTurnTracker.inert = unavailable;
+  [liveUndoButton, liveSwapLifeButton, liveFinishGameButton, liveAbandonGameButton].forEach((button) => {
+    if (button && unavailable) button.disabled = true;
+    else if (button && button !== liveUndoButton) button.disabled = false;
+  });
+  if (!unavailable && liveUndoButton) liveUndoButton.disabled = !activeGameUndoState.length;
+}
+
+async function liveRequest(path, method = 'GET', body) {
+  const response = await fetch(path, {
+    method,
+    credentials: 'same-origin',
+    cache: 'no-store',
+    ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    const error = new Error(data.error || 'Live game request failed.');
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
+
+function liveSnapshot() {
+  const snapshot = { revision: liveRevision, game: cloneActiveGameState(activeGameState), undo: activeGameUndoState.map(cloneActiveGameState) };
+  while (snapshot.undo.length && new TextEncoder().encode(JSON.stringify(snapshot)).length > 245000) {
+    snapshot.undo.shift();
+  }
+  activeGameUndoState = snapshot.undo.map(cloneActiveGameState);
+  return snapshot;
+}
+
+function saveLiveRecovery() {
+  try {
+    liveRecoverySnapshot = liveSnapshot();
+    localStorage.setItem(liveRecoveryKey, JSON.stringify(liveRecoverySnapshot));
+    return true;
+  } catch (error) {
+    liveBlocked = true;
+    setLiveStorageStatus(`Cannot store a recovery copy: ${error.message}. Keep this page open and retry.`, true, true);
+    updateLiveAvailability();
+    return false;
+  }
+}
+
+function persistActiveGameUndoState(state) {
+  activeGameUndoState = Array.isArray(state) ? state.map(cloneActiveGameState) : [];
+  scheduleLiveSave();
+}
+
+function persistActiveGameState(state) {
+  activeGameState = normalizeActiveGameStateData(state);
+  scheduleLiveSave();
+  updateLiveAvailability();
+}
+
+function scheduleLiveSave() {
+  if (!liveReady || !liveUser) return;
+  liveDirty = true;
+  if (!saveLiveRecovery()) return;
+  setLiveStorageStatus('Saving live game...');
+  clearTimeout(liveSaveTimer);
+  liveSaveTimer = setTimeout(() => { flushLiveSave(); }, 200);
+}
+
+async function flushLiveSave() {
+  clearTimeout(liveSaveTimer);
+  if (liveSavePromise) return liveSavePromise;
+  if (!liveDirty || !liveReady || liveBlocked) return !liveDirty;
+  const session = liveSession;
+  const saving = (async () => {
+    while (liveDirty && session === liveSession) {
+      const snapshot = liveSnapshot();
+      liveDirty = false;
+      try {
+        const result = await liveRequest('/api/live-game', 'PUT', snapshot);
+        if (session !== liveSession) return false;
+        liveRevision = result.revision;
+        if (liveDirty) {
+          if (!saveLiveRecovery()) return false;
+        } else {
+          localStorage.removeItem(liveRecoveryKey);
+          liveRecoverySnapshot = null;
+          setLiveStorageStatus('Live game saved.');
+        }
+      } catch (error) {
+        if (session !== liveSession) return false;
+        if (error.status === 409) {
+          try {
+            const current = await liveRequest('/api/live-game');
+            if (session !== liveSession) return false;
+            if (JSON.stringify({ game: current.game, undo: current.undo }) === JSON.stringify({ game: snapshot.game, undo: snapshot.undo })) {
+              liveRevision = current.revision;
+              if (!liveDirty) {
+                localStorage.removeItem(liveRecoveryKey);
+                liveRecoverySnapshot = null;
+                setLiveStorageStatus('Live game saved.');
+              } else if (!saveLiveRecovery()) return false;
+              continue;
+            }
+          } catch (readError) {
+            error = readError;
+          }
+        }
+        liveDirty = true;
+        liveBlocked = true;
+        liveRecoveryConflict = error.status === 409;
+        setLiveStorageStatus(error.status === 409
+          ? 'Another session changed this game. Your unsaved copy is kept in this browser; do not overwrite the other session.'
+          : `Live game not saved: ${error.message}. Your recovery copy is kept in this browser.`, true, error.status !== 409);
+        updateLiveAvailability();
+        return false;
+      }
+    }
+    return session === liveSession && !liveDirty;
+  })();
+  liveSavePromise = saving;
+  try {
+    return await saving;
+  } finally {
+    if (liveSavePromise === saving) liveSavePromise = null;
+  }
+}
+
+async function loadLiveSession(user) {
+  const session = ++liveSession;
+  clearTimeout(liveSaveTimer);
+  liveReady = false;
+  liveBlocked = false;
+  liveDirty = false;
+  liveUser = user;
+  liveRecoverySnapshot = null;
+  liveRecoveryConflict = false;
+  liveSavePromise = null;
+  liveImportLegacy.hidden = true;
+  liveFindRecovery.hidden = true;
+  activeGameState = null;
+  activeGameUndoState = [];
+  refreshLiveTrackerUi();
+  updateLiveAvailability();
+  if (!user) {
+    setLiveStorageStatus('Log in to start or resume your live game.');
+    return;
+  }
+  setLiveStorageStatus('Loading live game...');
+  try {
+    const [saved, options] = await Promise.all([liveRequest('/api/live-game'), liveRequest('/api/games/options')]);
+    if (session !== liveSession) return;
+    liveRevision = saved.revision;
+    activeGameState = normalizeActiveGameStateData(saved.game);
+    activeGameUndoState = saved.undo.map(normalizeActiveGameStateData).filter(Boolean);
+    knownPlayers = options.players || [];
+    knownCommanders = options.commanders || [];
+    let tabId = sessionStorage.getItem('commanderLiveTabId');
+    if (!tabId) {
+      tabId = crypto.randomUUID();
+      sessionStorage.setItem('commanderLiveTabId', tabId);
+    }
+    liveRecoveryKey = `commanderLiveRecovery:${user.username}:${tabId}`;
+    const recoveryText = localStorage.getItem(liveRecoveryKey);
+    if (recoveryText) {
+      const recovery = JSON.parse(recoveryText);
+      liveRecoverySnapshot = recovery;
+      if (JSON.stringify({ game: recovery.game, undo: recovery.undo }) === JSON.stringify({ game: saved.game, undo: saved.undo })) {
+        localStorage.removeItem(liveRecoveryKey);
+        liveRecoverySnapshot = null;
+      } else if (recovery.revision === saved.revision) {
+        activeGameState = normalizeActiveGameStateData(recovery.game);
+        activeGameUndoState = recovery.undo.map(normalizeActiveGameStateData).filter(Boolean);
+        liveDirty = true;
+      } else {
+        liveBlocked = true;
+        liveRecoveryConflict = true;
+        setLiveStorageStatus('A recovery copy conflicts with the server game. It remains in this browser; do not overwrite the other session.', true);
+      }
+    }
+    liveReady = true;
+    const legacy = loadLocalState();
+    const legacyImported = localStorage.getItem(`commanderLiveImported:${user.username}:${legacy.activeGame?.id || ''}`);
+    liveImportLegacy.hidden = Boolean(activeGameState || !legacy.activeGame || legacyImported || liveBlocked);
+    liveFindRecovery.hidden = !getOtherLiveRecoveryKeys().length || liveBlocked;
+    refreshLiveTrackerUi();
+    updateLiveAvailability();
+    if (liveDirty) {
+      setLiveStorageStatus('Recovering unsaved changes...');
+      await flushLiveSave();
+    } else if (!liveBlocked) {
+      setLiveStorageStatus('Live game ready.');
+    }
+  } catch (error) {
+    if (session !== liveSession) return;
+    setLiveStorageStatus(`Unable to load live game: ${error.message}`, true, true);
+  }
+}
+
 function saveUndoSnapshot() {
   if (!activeGameState) {
     persistActiveGameUndoState(null);
@@ -70,9 +300,7 @@ function saveUndoSnapshot() {
 }
 
 function queueActiveGameStatePersist(state) {
-  const normalizedState = normalizeActiveGameStateData(state);
-  activeGameState = normalizedState;
-  persistLocalState({ ...appState, activeGame: normalizedState });
+  persistActiveGameState(state);
 }
 
 function parseLiveModalInteger(rawValue, validatorMessage) {
@@ -116,7 +344,7 @@ function getLiveMobileTablePlayerCount(activeGame = activeGameState) {
   }
 
   const playerCount = (activeGame.players || []).length;
-  return playerCount >= 2 && playerCount <= 5 ? playerCount : 0;
+  return playerCount >= 2 && playerCount <= LIVE_MAX_PLAYERS ? playerCount : 0;
 }
 
 function isLiveMobileTableMode() {
@@ -130,6 +358,7 @@ function updateLiveTableModeClass() {
   document.body.classList.toggle('live-table-mode-3', mobileTablePlayerCount === 3);
   document.body.classList.toggle('live-table-mode-4', mobileTablePlayerCount === 4);
   document.body.classList.toggle('live-table-mode-5', mobileTablePlayerCount === 5);
+  document.body.classList.toggle('live-table-mode-6', mobileTablePlayerCount === 6);
 }
 
 function getLiveMobileSeatLayout(player, playerCount = getLiveMobileTablePlayerCount()) {
@@ -147,7 +376,15 @@ function getLiveMobileSeatLayout(player, playerCount = getLiveMobileTablePlayerC
   }
 
   if (playerCount === 5) {
-    const orientationBySeat = { 1: 'right', 2: 'left', 3: 'up', 4: 'left', 5: 'right' };
+    const orientationBySeat = { 1: 'right', 2: 'right', 3: 'left', 4: 'left', 5: 'up' };
+    return {
+      seatClass: `live-seat-${seat}`,
+      orientationClass: `live-orientation-${orientationBySeat[seat] || 'up'}`,
+    };
+  }
+
+  if (playerCount === 6) {
+    const orientationBySeat = { 1: 'right', 2: 'left', 3: 'left', 4: 'left', 5: 'right', 6: 'right' };
     return {
       seatClass: `live-seat-${seat}`,
       orientationClass: `live-orientation-${orientationBySeat[seat] || 'up'}`,
@@ -337,6 +574,7 @@ function refreshLiveTrackerUi() {
   updateLiveTableModeClass();
   renderLiveOrderPreview();
   renderLiveGameStatus();
+  updateLiveAvailability();
 }
 
 
@@ -764,21 +1002,18 @@ function createLiveSetupRow(data = {}) {
     <td><span class="live-seat-badge"></span></td>
     <td class="lookup-field-cell">
       <div class="combined-input-wrapper">
-        <input class="lookup-input" type="text" name="player" list="player-list" placeholder="Player" required value="${escapeHtml(data.player || '')}" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" />
-        <button type="button" class="dropdown-button player-dropdown-button" title="Show options">▼</button>
-        <div class="dropdown-menu player-dropdown-menu"></div>
+        <input class="lookup-input" type="text" name="player" placeholder="Player" required value="${escapeHtml(data.player || '')}" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" />
       </div>
     </td>
     <td class="lookup-field-cell">
       <div class="combined-input-wrapper">
-        <input class="lookup-input" type="text" name="commander" list="commander-list" placeholder="Commander" value="${escapeHtml(data.commander || '')}" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" />
-        <button type="button" class="dropdown-button commander-dropdown-button" title="Show options">▼</button>
-        <div class="dropdown-menu commander-dropdown-menu"></div>
+        <input class="lookup-input" type="text" name="commander" placeholder="Commander" value="${escapeHtml(data.commander || '')}" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" />
       </div>
     </td>
   `;
 
-  attachLookupWrapperHandlers(row);
+  window.CommanderLookupMenu.attach(row.querySelector('[name="player"]'), () => knownPlayers);
+  window.CommanderLookupMenu.attach(row.querySelector('[name="commander"]'), () => knownCommanders);
   return row;
 }
 
@@ -793,16 +1028,16 @@ function updateLiveSetupSeatLabels() {
       badge.textContent = `Seat ${index + 1}`;
     }
   });
+  liveAddPlayerButton.disabled = liveGamePlayerBody.children.length >= LIVE_MAX_PLAYERS;
 }
 
 function addLiveSetupRow(data = {}) {
-  if (!liveGamePlayerBody) {
+  if (!liveGamePlayerBody || liveGamePlayerBody.children.length >= LIVE_MAX_PLAYERS) {
     return;
   }
 
   const row = createLiveSetupRow(data);
   liveGamePlayerBody.appendChild(row);
-  populateRowSelectors(row);
   updateLiveSetupSeatLabels();
 }
 
@@ -825,6 +1060,10 @@ function prepareLiveRematchSetup(previousPlayers = []) {
     .filter((player) => player.player);
 
   if (!rematchPlayers.length) {
+    return;
+  }
+  if (rematchPlayers.length > LIVE_MAX_PLAYERS) {
+    promptLiveAlert(`A live game can have at most ${LIVE_MAX_PLAYERS} players.`, 'Unable to set up rematch');
     return;
   }
 
@@ -850,7 +1089,6 @@ function removeLiveSetupRow() {
   const rows = liveGamePlayerBody.querySelectorAll('tr');
   if (rows.length > 2) {
     rows[rows.length - 1].remove();
-    liveGamePlayerBody.querySelectorAll('tr').forEach((r) => populateRowSelectors(r));
   }
   updateLiveSetupSeatLabels();
 }
@@ -1086,15 +1324,10 @@ function initializeLiveTrackerTouchGuards() {
 }
 
 async function startLiveGame() {
+  if (!liveReady || liveBlocked || activeGameState || liveSetupInFlight) return;
   const players = getLiveSetupRows();
-  if (players.length < 2) {
-    await promptLiveAlert('Add at least two players to start a live game.', 'Unable to start game');
-    return;
-  }
-
-  const commanderValidationError = await validateCommanderEntries(players, { allowExactCardLookup: true });
-  if (commanderValidationError) {
-    await promptLiveAlert(commanderValidationError, 'Unable to start game');
+  if (players.length < 2 || players.length > LIVE_MAX_PLAYERS) {
+    await promptLiveAlert(`Add between 2 and ${LIVE_MAX_PLAYERS} players to start a live game.`, 'Unable to start game');
     return;
   }
 
@@ -1104,11 +1337,27 @@ async function startLiveGame() {
     return;
   }
 
-  const requestedStartingLife = parseInt(liveStartingLifeInput?.value || '40', 10);
-  const startingLife = requestedStartingLife;
-  if (!startingLife || startingLife < 1) {
-    await promptLiveAlert('Enter a valid starting life total.', 'Unable to start game');
+  const startingLife = Number(liveStartingLifeInput?.value);
+  if (!Number.isSafeInteger(startingLife) || startingLife < 1) {
+    await promptLiveAlert('Enter a whole number greater than 0 for starting life.', 'Unable to start game');
     return;
+  }
+
+  liveSetupInFlight = true;
+  updateLiveAvailability();
+  const session = liveSession;
+  try {
+    const result = await liveRequest('/api/live-game/validate', 'POST', {
+      rows: players.map((player) => ({ player: player.player, commander: player.commander })),
+    });
+    if (session !== liveSession || activeGameState) return;
+    result.rows.forEach((row, index) => { players[index].commander = row.commander; });
+  } catch (error) {
+    if (session === liveSession) await promptLiveAlert(error.message, 'Unable to start game');
+    return;
+  } finally {
+    liveSetupInFlight = false;
+    updateLiveAvailability();
   }
 
   if (!liveSetupFirstPlayerId || !players.some((player) => player.id === liveSetupFirstPlayerId)) {
@@ -1534,6 +1783,7 @@ async function markPlayerAutomaticWinner(playerId) {
     turnNumber,
     notes: activeGameState.alternateWinCondition ? `Alternate win: ${activeGameState.alternateWinCondition}` : '',
   });
+  persistActiveGameState(activeGameState);
   await completeActiveGame();
 }
 
@@ -1545,7 +1795,7 @@ function undoLastLiveAction() {
   const previousState = activeGameUndoState[activeGameUndoState.length - 1] || null;
   persistActiveGameState(cloneActiveGameState(previousState));
   persistActiveGameUndoState(activeGameUndoState.slice(0, -1));
-  refresh();
+  refreshLiveTrackerUi();
 }
 
 function buildCompletedLiveGameNotes(autoNotes = '', finalComments = '') {
@@ -1564,7 +1814,7 @@ function buildCompletedLiveGameNotes(autoNotes = '', finalComments = '') {
 }
 
 async function completeActiveGame() {
-  if (!activeGameState || liveGameCompletionInFlight) {
+  if (!activeGameState || liveGameCompletionInFlight || !liveReady || liveBlocked) {
     return;
   }
 
@@ -1574,6 +1824,8 @@ async function completeActiveGame() {
   }
 
   liveGameCompletionInFlight = true;
+  updateLiveAvailability();
+  const session = liveSession;
 
   try {
     const rematchPlayers = gameToSave.players.map((player) => ({
@@ -1638,14 +1890,25 @@ async function completeActiveGame() {
     const finishOrder = finalPlayers.map((player) => player.name);
 
     const autoNotes = buildActiveGameSummary({ ...gameToSave, players: finalPlayers });
-
-    const games = loadGames();
-    games.push(buildCompactSavedGameEntry({
+    const finalComments = await promptLiveText('Any final comments for this game? These will be saved with the game notes.', {
+      title: 'Final comments',
+      confirmLabel: 'Save game',
+      defaultValue: '',
+      placeholder: 'Optional notes',
+      multiline: true,
+    });
+    if (session !== liveSession) return;
+    if (!await flushLiveSave()) {
+      await promptLiveAlert('The live game has not been saved. Retry saving before finishing.', 'Unable to finish game');
+      return;
+    }
+    if (session !== liveSession) return;
+    const completedGame = buildCompactSavedGameEntry({
       id: gameToSave.id,
       date: gameToSave.date,
       playerRows,
       finishOrder,
-      notes: autoNotes,
+      notes: buildCompletedLiveGameNotes(autoNotes, finalComments || ''),
       liveSummary: {
         startingPlayer: getPlayerNameById(gameToSave.startingPlayerId, gameToSave),
         alternateWinCondition: gameToSave.alternateWinCondition || '',
@@ -1665,43 +1928,21 @@ async function completeActiveGame() {
         turnNumber: gameToSave.turnNumber,
         eventCount: gameToSave.events.length,
       },
-    }));
-    saveGames(games);
-    appState = normalizeAppStateData({
-      ...appState,
-      activeGame: null,
-      activeGameUndo: [],
     });
-    persistLocalState(appState);
+    const result = await liveRequest('/api/live-game/finish', 'POST', { revision: liveRevision, game: completedGame });
+    if (session !== liveSession) return;
+    liveRevision = result.revision;
     activeGameState = null;
     activeGameUndoState = [];
+    liveDirty = false;
+    localStorage.removeItem(liveRecoveryKey);
+    liveRecoverySnapshot = null;
     releaseWakeLock();
-    refresh();
     refreshLiveTrackerUi();
 
     liveGameCompletionInFlight = false;
-
-    const finalComments = await promptLiveText('Any final comments for this game? These will be saved with the game notes.', {
-      title: 'Final comments',
-      confirmLabel: 'Save game',
-      defaultValue: '',
-      placeholder: 'Optional notes',
-      multiline: true,
-    });
-    if (finalComments !== null) {
-      const trimmedComments = String(finalComments || '').trim();
-      const updatedGames = loadGames();
-      const savedGameIndex = updatedGames.findIndex((savedGame) => savedGame.id === gameToSave.id);
-      if (savedGameIndex >= 0) {
-        updatedGames[savedGameIndex] = buildCompactSavedGameEntry({
-          ...updatedGames[savedGameIndex],
-          notes: buildCompletedLiveGameNotes(autoNotes, trimmedComments),
-        });
-        saveGames(updatedGames);
-        refresh();
-      }
-    }
-
+    updateLiveAvailability();
+    setLiveStorageStatus('Live game saved to history.');
     await promptLiveAlert('Live game saved to history.', 'Game saved');
 
     if (await promptLiveConfirm('Start a rematch with the same players in the same seats? You can pick new commanders before starting the next game.', {
@@ -1711,10 +1952,21 @@ async function completeActiveGame() {
     })) {
       prepareLiveRematchSetup(rematchPlayers);
     }
+  } catch (error) {
+    if (session === liveSession) {
+      if (error.status === 409) {
+        saveLiveRecovery();
+        liveBlocked = true;
+        liveRecoveryConflict = true;
+        setLiveStorageStatus('Another session changed this game. This page will not overwrite it.', true);
+      }
+      await promptLiveAlert(`Game could not be saved: ${error.message}. Your live game remains available; retry finishing.`, 'Unable to finish game');
+    }
   } finally {
     if (liveGameCompletionInFlight) {
       liveGameCompletionInFlight = false;
     }
+    updateLiveAvailability();
   }
 }
 
@@ -1767,6 +2019,114 @@ async function abandonActiveGame() {
       }
     },
   };
+
+  window.addEventListener('commander:auth', (event) => {
+    loadLiveSession(event.detail?.user || null);
+  });
+
+  window.addEventListener('beforeunload', (event) => {
+    if (!liveDirty && !liveSavePromise && !liveBlocked) return;
+    event.preventDefault();
+    event.returnValue = '';
+  });
+
+  liveStorageRetry?.addEventListener('click', async () => {
+    if (!liveReady) {
+      await loadLiveSession(liveUser);
+      return;
+    }
+    liveBlocked = false;
+    updateLiveAvailability();
+    if (liveDirty) await flushLiveSave();
+    else setLiveStorageStatus('Live game ready.');
+  });
+
+  liveDownloadRecovery?.addEventListener('click', () => {
+    if (!liveRecoverySnapshot) return;
+    const url = URL.createObjectURL(new Blob([JSON.stringify(liveRecoverySnapshot, null, 2)], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'live-game-recovery.json';
+    link.click();
+    URL.revokeObjectURL(url);
+  });
+
+  function getOtherLiveRecoveryKeys() {
+    const prefix = `commanderLiveRecovery:${liveUser.username}:`;
+    return Object.keys(localStorage).filter((key) => key.startsWith(prefix) && key !== liveRecoveryKey);
+  }
+
+  liveUseServer?.addEventListener('click', async () => {
+    if (!liveRecoveryConflict || !liveUser) return;
+    if (!await promptLiveConfirm('Use the server version and discard this tab’s recovery copy? Download the copy first if you need it.', {
+      title: 'Use server game?',
+      confirmLabel: 'Use server game',
+    })) return;
+    localStorage.removeItem(liveRecoveryKey);
+    await loadLiveSession(liveUser);
+  });
+
+  liveFindRecovery?.addEventListener('click', async () => {
+    if (!liveReady || liveBlocked || liveDirty) return;
+    const keys = getOtherLiveRecoveryKeys();
+    if (!keys.length) return;
+    const choices = keys.map((key, index) => {
+      const saved = JSON.parse(localStorage.getItem(key));
+      return `${index + 1}. ${saved.game?.id || 'Abandoned game'}`;
+    });
+    const choice = await promptLiveText(`Choose a recovery copy by number:\n${choices.join('\n')}`, {
+      title: 'Recover another tab',
+      defaultValue: '1',
+      validate: (value) => {
+        const index = Number(value) - 1;
+        return Number.isInteger(index) && index >= 0 && index < keys.length
+          ? { value: index }
+          : { error: 'Enter a listed number.' };
+      },
+    });
+    if (choice === null || !liveReady || liveBlocked || liveDirty) return;
+    const recovery = JSON.parse(localStorage.getItem(keys[choice]));
+    liveRecoverySnapshot = recovery;
+    if (recovery.revision !== liveRevision) {
+      liveBlocked = true;
+      liveRecoveryConflict = true;
+      setLiveStorageStatus('This recovery copy conflicts with the server game. Download it before choosing the server version.', true);
+      updateLiveAvailability();
+      return;
+    }
+    if (!await promptLiveConfirm('Restore this recovery copy to your account? The original copy will be kept.', {
+      title: 'Restore recovery copy?',
+      confirmLabel: 'Restore copy',
+    })) return;
+    activeGameState = normalizeActiveGameStateData(recovery.game);
+    activeGameUndoState = recovery.undo.map(normalizeActiveGameStateData).filter(Boolean);
+    liveDirty = true;
+    if (!saveLiveRecovery()) return;
+    refreshLiveTrackerUi();
+    await flushLiveSave();
+  });
+
+  liveImportLegacy?.addEventListener('click', async () => {
+    if (!liveReady || liveBlocked || activeGameState) return;
+    const legacy = loadLocalState();
+    if (!legacy.activeGame) return;
+    if (legacy.activeGame.players?.length > LIVE_MAX_PLAYERS) {
+      await promptLiveAlert(`This browser game has more than ${LIVE_MAX_PLAYERS} players and cannot be restored to Live Tracker. The original copy remains in this browser.`, 'Unable to restore game');
+      return;
+    }
+    if (!await promptLiveConfirm('Restore the active game saved in this browser to your account? The original browser copy will be kept.', {
+      title: 'Restore browser game?',
+      confirmLabel: 'Restore game',
+    })) return;
+    if (!liveReady || liveBlocked || activeGameState) return;
+    activeGameUndoState = legacy.activeGameUndo || [];
+    persistActiveGameState(legacy.activeGame);
+    refreshLiveTrackerUi();
+    if (await flushLiveSave()) {
+      localStorage.setItem(`commanderLiveImported:${liveUser.username}:${legacy.activeGame.id}`, '1');
+      liveImportLegacy.hidden = true;
+    }
+  });
 
 
   liveSourceOptions?.addEventListener('click', (event) => {

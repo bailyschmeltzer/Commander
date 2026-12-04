@@ -20,7 +20,7 @@
   </head>
   <body class="page-records">
     <div class="app-shell">
-      <!-- Page title, sync controls, and global navigation. -->
+      <!-- Page title, login, and global navigation. -->
       <header>
         <h1>Pod Records</h1>
         <p>Manually track the wildest table achievements and update them whenever a new high score happens.</p>
@@ -29,10 +29,9 @@
             <input id="sync-user" type="text" placeholder="Display name" autocomplete="username" />
             <input id="sync-token" type="password" placeholder="Pod access code" autocomplete="current-password" />
             <button type="button" id="sync-connect" class="secondary-button">Connect</button>
-            <button type="button" id="sync-now" class="secondary-button">Sync now</button>
             <button type="button" id="sync-disconnect" class="secondary-button">Disconnect</button>
           </div>
-          <small id="sync-status" class="sync-status status-muted">Cloud sync not connected.</small>
+          <small id="storage-status" class="sync-status status-error" role="status" aria-live="polite" hidden></small>
         </div>
         <nav class="page-switch" aria-label="Primary">
           <button type="button" class="page-switch-toggle secondary-button" aria-expanded="false">Browse Pages</button>

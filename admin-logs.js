@@ -9,6 +9,122 @@
   let page = 1;
   let total = 0;
   let requestNumber = 0;
+  const accountsSection = document.getElementById('registered-accounts-section');
+  const accountsBody = document.getElementById('registered-accounts-body');
+  const accountsStatus = document.getElementById('registered-accounts-status');
+  const requestsSection = document.getElementById('password-requests-section');
+  const requestsList = document.getElementById('password-requests-list');
+  const requestsStatus = document.getElementById('password-requests-status');
+  let activeAdmin = null;
+  let requestsRequest = 0;
+  let accountsRequest = 0;
+
+  async function resetAccount(account, button) {
+    const confirmed = await promptLiveConfirm(
+      `Reset ${account.displayName}'s password to the temporary default? Their existing sessions will be signed out.`,
+      { title: 'Reset password', confirmLabel: 'Reset password' },
+    );
+    if (!confirmed) return;
+    button.disabled = true;
+    try {
+      const result = await fetch('/api/admin/reset-password', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: account.username }),
+      });
+      const body = await result.json();
+      if (!result.ok) throw new Error(body.error || 'Password reset failed.');
+      accountsStatus.textContent = `${account.displayName}'s password was reset. Ask them to change it immediately.`;
+      accountsStatus.classList.remove('status-error');
+      await Promise.all([loadRequests(), refresh()]);
+    } catch (error) {
+      accountsStatus.textContent = error.message || 'Password reset failed.';
+      accountsStatus.classList.add('status-error');
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function resetButton(account) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'secondary-button';
+    button.textContent = 'Reset password';
+    button.setAttribute('aria-label', `Reset password for ${account.displayName}`);
+    button.addEventListener('click', () => resetAccount(account, button));
+    return button;
+  }
+
+  async function loadRequests() {
+    const requestId = ++requestsRequest;
+    requestsSection.hidden = !activeAdmin;
+    if (!activeAdmin) {
+      requestsList.replaceChildren();
+      return;
+    }
+    try {
+      const response = await fetch('/api/admin/password-reset-requests', { credentials: 'same-origin', cache: 'no-store' });
+      if (!response.ok) throw new Error(`Unable to load password requests (HTTP ${response.status}).`);
+      const data = await response.json();
+      if (requestId !== requestsRequest) return;
+      requestsList.replaceChildren();
+      for (const account of data.requests) {
+        const row = document.createElement('div');
+        row.className = 'auth-password-request';
+        const text = document.createElement('span');
+        text.textContent = `${account.displayName} (${account.username}) — ${new Date(account.requestedAt).toLocaleString()}`;
+        row.append(text, resetButton(account));
+        requestsList.appendChild(row);
+      }
+      requestsStatus.textContent = data.requests.length
+        ? `${data.requests.length} pending password reset request${data.requests.length === 1 ? '' : 's'}.`
+        : 'No pending password reset requests.';
+      requestsStatus.classList.remove('status-error');
+    } catch (error) {
+      if (requestId !== requestsRequest) return;
+      requestsStatus.textContent = error.message || 'Unable to load password requests.';
+      requestsStatus.classList.add('status-error');
+    }
+  }
+
+  async function loadAccounts(user) {
+    const requestId = ++accountsRequest;
+    accountsSection.hidden = !user?.isAdmin;
+    if (!user?.isAdmin) {
+      accountsBody.replaceChildren();
+      return;
+    }
+    accountsStatus.textContent = 'Loading accounts...';
+    try {
+      const response = await fetch('/api/decks/owners', { credentials: 'same-origin', cache: 'no-store' });
+      if (!response.ok) throw new Error(`Unable to load accounts (HTTP ${response.status}).`);
+      const data = await response.json();
+      if (requestId !== accountsRequest) return;
+      accountsBody.replaceChildren();
+      for (const account of data.players) {
+        const row = document.createElement('tr');
+        for (const value of [account.displayName, account.username, account.username === user.username ? 'Administrator' : 'Player']) {
+          const cell = document.createElement('td');
+          cell.textContent = value;
+          row.appendChild(cell);
+        }
+        const cell = document.createElement('td');
+        if (account.username !== user.username) {
+          cell.appendChild(resetButton(account));
+        } else {
+          cell.textContent = 'Change your password in the header.';
+        }
+        row.appendChild(cell);
+        accountsBody.appendChild(row);
+      }
+      accountsStatus.textContent = 'Reset a player only when they are ready to sign in and change their password.';
+      accountsStatus.classList.remove('status-error');
+    } catch (error) {
+      if (requestId !== accountsRequest) return;
+      accountsStatus.textContent = error.message || 'Unable to load accounts.';
+      accountsStatus.classList.add('status-error');
+    }
+  }
 
   function parameters(currentPage, size = controls.size.value) {
     const params = new URLSearchParams({ page: String(currentPage), size });
@@ -218,7 +334,15 @@
   get('export-json').addEventListener('click', () => exportLogs('json'));
   get('export-csv').addEventListener('click', () => exportLogs('csv'));
 
-  document.getElementById('sync-debug-status').textContent = 'Sync debug logs are unavailable until sync is rebuilt.';
-  document.getElementById('sync-debug-clear').disabled = true;
+  document.getElementById('password-requests-refresh').addEventListener('click', loadRequests);
+  window.addEventListener('commander:auth', (event) => {
+    const user = event.detail?.user || null;
+    activeAdmin = user?.isAdmin ? user : null;
+    loadAccounts(user);
+    loadRequests();
+  });
+  window.setInterval(() => {
+    if (activeAdmin && document.visibilityState === 'visible') loadRequests();
+  }, 30000);
   refresh();
 }());

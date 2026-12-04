@@ -304,7 +304,7 @@
     for (const mutation of mutations) {
       const element = mutation.target instanceof Element ? mutation.target : mutation.target.parentElement;
       const status = element?.closest('.status-error');
-      if (!status || ['sync-status', 'draft-entry-status', 'auth-audit-status'].includes(status.id)) continue;
+      if (!status || ['storage-status', 'draft-entry-status', 'auth-audit-status'].includes(status.id)) continue;
       if (status.textContent.trim()) errors.add(status);
     }
     errors.forEach((status) => {

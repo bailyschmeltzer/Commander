@@ -2,6 +2,20 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { DatabaseSync } = require('node:sqlite');
 const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+
+async function finishLogin(call, login) {
+  const cookie = login.headers.get('Set-Cookie').split(';')[0];
+  const changed = await call('/api/auth/password', {
+    method: 'POST',
+    headers: { Cookie: cookie, Origin: 'https://example.test', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ newPassword: 'new-test-password-only' }),
+  });
+  assert.equal(changed.status, 200);
+  return changed.headers.get('Set-Cookie').split(';')[0];
+}
 
 function database() {
   const sqlite = new DatabaseSync(':memory:');
@@ -23,7 +37,16 @@ function database() {
       };
     },
     async batch(statements) {
-      for (const statement of statements) await statement.run();
+      sqlite.exec('BEGIN');
+      try {
+        const results = [];
+        for (const statement of statements) results.push(await statement.run());
+        sqlite.exec('COMMIT');
+        return results;
+      } catch (error) {
+        sqlite.exec('ROLLBACK');
+        throw error;
+      }
     },
   };
 }
@@ -40,6 +63,165 @@ function seed(db, buildGameRecord, games) {
   }
 }
 
+test('full deck storage preserves large records, ownership, and revision conflicts', async () => {
+  const { readDeck, saveDeck, deleteDeck } = await import('./deck-storage-service.mjs');
+  const db = database();
+  const alex = { username: 'alex', displayName: 'Alex' };
+  const blair = { username: 'blair', displayName: 'Blair' };
+  const card = { id: 'card', name: 'Test card', oracleText: 'x'.repeat(11999) + '😀' };
+  const deck = {
+    id: 'deck-1', name: 'Test', owner: 'forged', ownerUserId: 'alex',
+    commander: null, secondCommander: null, cards: Array(12).fill(card),
+    maybeboard: [], tokens: [], powerLevel: null, inRotation: true,
+  };
+  const saved = await saveDeck(db, alex, { deck, revision: null });
+  assert.equal(saved.deck.ownerUserId, 'alex');
+  assert.equal(saved.deck.owner, 'Alex');
+  assert.deepEqual((await readDeck(db, deck.id)).deck.cards, deck.cards);
+  assert.equal((await saveDeck(db, blair, { deck, revision: saved.revision })).status, 403);
+  assert.equal((await saveDeck(db, blair, { deck: { ...deck, ownerUserId: 'blair' }, revision: saved.revision })).status, 409);
+  const updated = await saveDeck(db, alex, { deck: { ...deck, name: 'Changed' }, revision: saved.revision });
+  assert.equal((await saveDeck(db, alex, { deck, revision: saved.revision })).status, 409);
+  assert.equal((await readDeck(db, deck.id)).deck.name, 'Changed');
+  assert.equal((await deleteDeck(db, blair.username, deck.id, updated.revision)).status, 409);
+  assert.equal((await deleteDeck(db, alex.username, deck.id, saved.revision)).status, 409);
+  assert.equal((await deleteDeck(db, alex.username, deck.id, updated.revision)).ok, true);
+  assert.equal((await readDeck(db, deck.id)).status, 404);
+});
+
+test('only administrators can assign or transfer ownership without changing deck contents', async () => {
+  const { readDeck, saveDeck, transferDeck } = await import('./deck-storage-service.mjs');
+  const db = database();
+  const alex = { username: 'alex', displayName: 'Alex' };
+  const blair = { username: 'blair', displayName: 'Blair' };
+  const admin = { username: 'admin', displayName: 'Admin', isAdmin: true };
+  const players = [alex, blair, admin];
+  const deck = {
+    id: 'transfer-test', name: 'Original', ownerUserId: 'alex', owner: 'forged',
+    commander: null, secondCommander: null, cards: [{ name: 'Test card' }], maybeboard: [], tokens: [],
+  };
+  assert.equal((await saveDeck(db, blair, { deck, revision: null }, players)).status, 403);
+  assert.equal((await saveDeck(db, admin, { deck: { ...deck, ownerUserId: 'unknown' }, revision: null }, players)).status, 403);
+  const saved = await saveDeck(db, admin, { deck, revision: null }, players);
+  assert.equal(saved.deck.owner, 'Alex');
+  assert.equal((await transferDeck(db, alex, { id: deck.id, revision: saved.revision, ownerUserId: 'blair' }, players)).status, 403);
+  assert.equal((await transferDeck(db, admin, { id: deck.id, revision: saved.revision, ownerUserId: 'unknown' }, players)).status, 400);
+  assert.equal((await saveDeck(db, admin, { deck: { ...deck, name: 'Forged edit', ownerUserId: 'admin' }, revision: saved.revision }, players)).status, 409);
+
+  const transferred = await transferDeck(db, admin, {
+    id: deck.id, revision: saved.revision, ownerUserId: 'blair', deck: { ...deck, name: 'Forged edit' },
+  }, players);
+  assert.equal(transferred.deck.owner, 'Blair');
+  assert.equal(transferred.deck.ownerUserId, 'blair');
+  assert.equal(transferred.deck.name, 'Original');
+  assert.deepEqual((await readDeck(db, deck.id)).deck.cards, deck.cards);
+  assert.equal(db.sqlite.prepare('SELECT owner FROM decks WHERE id = ?').get(deck.id).owner, 'Blair');
+  assert.equal((await transferDeck(db, admin, { id: deck.id, revision: saved.revision, ownerUserId: 'alex' }, players)).status, 409);
+  assert.equal((await saveDeck(db, alex, { deck, revision: transferred.revision }, players)).status, 409);
+  assert.equal((await saveDeck(db, blair, { deck: transferred.deck, revision: transferred.revision }, players)).deck.owner, 'Blair');
+});
+
+test('a concurrent deck edit cannot be overwritten by an owner transfer', async () => {
+  const { readDeck, saveDeck, transferDeck } = await import('./deck-storage-service.mjs');
+  const db = database();
+  const alex = { username: 'alex', displayName: 'Alex' };
+  const blair = { username: 'blair', displayName: 'Blair' };
+  const admin = { username: 'admin', displayName: 'Admin', isAdmin: true };
+  const deck = { id: 'race', name: 'Original', ownerUserId: 'alex', commander: null, secondCommander: null, cards: [], maybeboard: [], tokens: [] };
+  const saved = await saveDeck(db, alex, { deck, revision: null });
+  const originalBatch = db.batch.bind(db);
+  db.batch = async (statements) => {
+    db.batch = originalBatch;
+    await saveDeck(db, alex, { deck: { ...deck, name: 'Concurrent edit' }, revision: saved.revision });
+    return originalBatch(statements);
+  };
+  assert.equal((await transferDeck(db, admin, { id: deck.id, revision: saved.revision, ownerUserId: 'blair' }, [alex, blair, admin])).status, 409);
+  const current = await readDeck(db, deck.id);
+  assert.equal(current.deck.name, 'Concurrent edit');
+  assert.equal(current.deck.ownerUserId, 'alex');
+});
+
+test('a summary without complete deck data cannot be overwritten', async () => {
+  const { readDeck, saveDeck } = await import('./deck-storage-service.mjs');
+  const db = database();
+  db.sqlite.prepare('INSERT INTO decks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run('legacy', 'Legacy', 'Alex', '', '', '[]', null, 1, '', 0, 0, 0, 0);
+  assert.equal((await readDeck(db, 'legacy')).status, 409);
+  const deck = { id: 'legacy', name: 'Empty', ownerUserId: 'alex', commander: null, secondCommander: null, cards: [], maybeboard: [], tokens: [] };
+  assert.equal((await saveDeck(db, { username: 'alex', displayName: 'Alex' }, { deck, revision: null })).status, 409);
+  assert.equal(db.sqlite.prepare('SELECT name FROM decks WHERE id = ?').get('legacy').name, 'Legacy');
+});
+
+test('a deck used in history cannot be deleted', async () => {
+  const { saveDeck, deleteDeck, readDeck } = await import('./deck-storage-service.mjs');
+  const { buildGameRecord } = await import('./games-service.mjs');
+  const db = database();
+  seed(db, buildGameRecord, games.slice(0, 1));
+  const deck = {
+    id: 'used-deck', name: 'Used', ownerUserId: 'alex', commander: { name: 'Atraxa' }, secondCommander: null,
+    cards: [], maybeboard: [], tokens: [],
+  };
+  const saved = await saveDeck(db, { username: 'alex', displayName: 'Alex' }, { deck, revision: null });
+  assert.equal((await deleteDeck(db, 'alex', deck.id, saved.revision)).status, 409);
+  assert.equal((await readDeck(db, deck.id)).deck.name, 'Used');
+});
+
+test('deck card lookup maps legality, tokens, faces, and bulk results', async () => {
+  const { fetchDeckCard, fetchDeckCollection, searchDeckTokens } = await import('./deck-cards-service.mjs');
+  const raw = {
+    object: 'card', id: 'print-id', oracle_id: 'oracle-id', name: 'Test',
+    type_line: 'Legendary Creature', legalities: { commander: 'legal' }, game_changer: true,
+    card_faces: [{ name: 'Front', type_line: 'Creature' }],
+  };
+  const urls = [];
+  const mock = async (url, options) => {
+    urls.push([url, options]);
+    if (url.includes('/cards/collection')) return Response.json({ data: [raw], not_found: [{ name: 'Missing' }] });
+    if (url.includes('/cards/search')) return Response.json({ data: [{ ...raw, name: 'Test Token', type_line: 'Token Creature', layout: 'token' }] });
+    return Response.json(raw);
+  };
+  const { card } = await fetchDeckCard('Test', {}, mock);
+  assert.equal(card.oracleId, 'oracle-id');
+  assert.equal(card.isCommanderLegal, true);
+  assert.equal(card.isGameChanger, true);
+  assert.equal(card.cardFaces[0].name, 'Front');
+  assert.equal((await fetchDeckCard('Test Token', { token: true }, mock)).card.isToken, true);
+  assert.deepEqual((await searchDeckTokens('Test', mock)).names, ['Test Token']);
+  const result = await fetchDeckCollection(['Test', 'Missing'], mock);
+  assert.equal(result.cards.length, 1);
+  assert.deepEqual(JSON.parse(urls.at(-1)[1].body).identifiers, [{ name: 'Test' }, { name: 'Missing' }]);
+  assert.ok((await fetchDeckCollection([''], mock)).error);
+});
+
+test('deck detail API enforces login, origin, ownership and optimistic updates', async () => {
+  const { default: worker } = await import('./auth-worker.mjs');
+  const db = database();
+  const env = {
+    SESSION_SECRET: 'test-secret-with-more-than-thirty-two-bytes',
+    AUTH_PLAYERS_BASE64: Buffer.from(JSON.stringify([{ username: 'alex', displayName: 'Alex' }, { username: 'blair', displayName: 'Blair' }])).toString('base64url'),
+    AUDIT_DB: db, GAMES_DB: db, ASSETS: { fetch: async () => new Response('asset') },
+  };
+  const call = (path, init) => worker.fetch(new Request(`https://example.test${path}`, init), env);
+  const login = async (username) => finishLogin(call, await call('/api/auth/login', {
+    method: 'POST', headers: { Origin: 'https://example.test', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password: `commander-${username}` }),
+  }));
+  const alex = await login('alex');
+  const blair = await login('blair');
+  const deck = { id: 'deck-api', name: 'Test', ownerUserId: 'alex', commander: null, secondCommander: null, cards: [], maybeboard: [], tokens: [] };
+  assert.equal((await call('/api/decks/detail?id=deck-api')).status, 401);
+  const body = JSON.stringify({ deck, revision: null });
+  assert.equal((await call('/api/decks/detail', { method: 'PUT', headers: { Cookie: alex, 'Content-Type': 'application/json' }, body })).status, 403);
+  const headers = { Cookie: alex, Origin: 'https://example.test', 'Content-Type': 'application/json' };
+  const saved = await (await call('/api/decks/detail', { method: 'PUT', headers, body })).json();
+  const loaded = await (await call('/api/decks/detail?id=deck-api', { headers: { Cookie: blair } })).json();
+  assert.equal(loaded.deck.ownerUserId, 'alex');
+  assert.equal((await call('/api/decks/detail', {
+    method: 'PUT', headers: { ...headers, Cookie: blair }, body: JSON.stringify({ deck, revision: saved.revision }),
+  })).status, 403);
+  assert.equal((await call('/api/deck-cards?mode=card&name=Test')).status, 401);
+});
+
 const games = [
   {
     id: 'one', date: '2026-01-02', notes: 'First', finishOrder: ['Alex', 'Blair'],
@@ -53,6 +235,56 @@ const games = [
   { id: 'three', date: '2026-03-04', players: ['Dana', 'Alex'] },
   { id: 'bad id', date: '2026-03-05' },
 ];
+
+test('backup import preserves legacy links and manual records without overwriting existing entries', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'commander-seed-test-'));
+  const persist = path.join(directory, 'd1');
+  const snapshotFile = path.join(directory, 'backup.json');
+  const snapshot = {
+    games: [games[0]], decks: [], powerLevels: {},
+    deckLists: [{ id: 'link-1', owner: 'Alex', commander: 'Atraxa', deckId: '', url: 'https://example.test/deck' }],
+    records: [
+      { id: 'highest-life-total', manualValue: '42', manualHolder: 'Alex', manualCommander: 'Atraxa', manualDate: '2026-01-02', manualNotes: 'Manual' },
+      { id: 'custom-1', isCustom: true, title: 'Custom', unit: 'wins', value: '3', holder: 'Blair', commander: '', date: '', notes: '' },
+    ],
+  };
+  const wrangler = path.join(__dirname, 'node_modules', 'wrangler', 'bin', 'wrangler.js');
+  const run = (args) => execFileSync(process.execPath, args, { cwd: __dirname, stdio: 'pipe' });
+  try {
+    fs.writeFileSync(snapshotFile, JSON.stringify(snapshot));
+    run([wrangler, 'd1', 'execute', 'GAMES_DB', '--local', '--config', 'wrangler.auth.jsonc',
+      '--persist-to', persist, '--file', 'migrations/games.sql']);
+    const seedArgs = [path.join(__dirname, 'scripts', 'seed-games.cjs'), '--persist-to', persist, snapshotFile];
+    run(seedArgs);
+    const dbDirectory = path.join(persist, 'v3', 'd1', 'miniflare-D1DatabaseObject');
+    const databaseFile = fs.readdirSync(dbDirectory).find((name) => name.endsWith('.sqlite') && name !== 'metadata.sqlite');
+    assert.ok(databaseFile);
+    const db = new DatabaseSync(path.join(dbDirectory, databaseFile));
+    try {
+      assert.deepEqual({ ...db.prepare('SELECT owner, commander, deck_id, url FROM legacy_deck_links WHERE id = ?').get('link-1') },
+        { owner: 'Alex', commander: 'Atraxa', deck_id: '', url: 'https://example.test/deck' });
+      assert.deepEqual({ ...db.prepare('SELECT value, holder, notes FROM records WHERE id = ?').get('highest-life-total') },
+        { value: '42', holder: 'Alex', notes: 'Manual' });
+      assert.equal(db.prepare('SELECT value FROM records WHERE id = ?').get('custom-1').value, '3');
+      db.prepare('UPDATE records SET value = ? WHERE id = ?').run('99', 'custom-1');
+    } finally {
+      db.close();
+    }
+    run(seedArgs);
+    snapshot.deckLists.push({ ...snapshot.deckLists[0] });
+    fs.writeFileSync(snapshotFile, JSON.stringify(snapshot));
+    assert.throws(() => run(seedArgs), /Command failed/);
+    const verified = new DatabaseSync(path.join(dbDirectory, databaseFile));
+    try {
+      assert.equal(verified.prepare('SELECT value FROM records WHERE id = ?').get('custom-1').value, '99');
+      assert.equal(verified.prepare('SELECT COUNT(*) AS n FROM legacy_deck_links').get().n, 1);
+    } finally {
+      verified.close();
+    }
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test('game records derive consistent winners, rows, kills, and first blood', async () => {
   const { buildGameRecord } = await import('./games-service.mjs');
@@ -110,7 +342,7 @@ test('game history API requires an authenticated session', async () => {
     headers: { Origin: 'https://example.test', 'Content-Type': 'application/json' },
     body: JSON.stringify({ username: 'alex', password: 'commander-alex' }),
   });
-  const cookie = login.headers.get('Set-Cookie').split(';')[0];
+  const cookie = await finishLogin(call, login);
   const response = await call('/api/games?limit=5', { headers: { Cookie: cookie } });
   assert.equal(response.status, 200);
   assert.equal((await response.json()).games[0].winner, 'Alex');
@@ -190,11 +422,22 @@ test('deck library summarizes validation and commander form on the server', asyn
     deck.id, deck.name, deck.owner, deck.commanderName, deck.commanderOracleId, JSON.stringify(deck.colorIdentity),
     deck.powerLevel, 0, deck.updatedAt, deck.commanderCount, deck.totalCards, deck.duplicateCount, deck.bannedCount,
   );
-  const [listed] = (await listDecks(db)).decks;
+  db.sqlite.prepare('INSERT INTO legacy_deck_links VALUES (?, ?, ?, ?, ?, ?)').run(
+    'legacy-1', 'Alex', 'Atraxa', 'oracle-1', 'd1', 'https://example.test/deck',
+  );
+  db.sqlite.prepare('INSERT INTO legacy_deck_links VALUES (?, ?, ?, ?, ?, ?)').run(
+    'legacy-2', 'Blair', 'Other', '', '', 'https://example.test/unlinked',
+  );
+  const result = await listDecks(db);
+  const [listed] = result.decks;
   assert.equal(listed.status, '5/100 cards');
   assert.equal(listed.inRotation, false);
   assert.equal(typeof listed.pointsPerGame, 'number');
   assert.equal(listed.raw, undefined);
+  assert.deepEqual(result.legacyLinks.map(({ id, deckId, url }) => ({ id, deckId, url })), [
+    { id: 'legacy-1', deckId: 'd1', url: 'https://example.test/deck' },
+    { id: 'legacy-2', deckId: '', url: 'https://example.test/unlinked' },
+  ]);
 });
 
 test('player stats aggregate wins, kills, first bloods, and rivalries on the server', async () => {
@@ -270,6 +513,168 @@ test('card rulings combine the named card with its rulings', async () => {
   assert.match(urls.at(-1), /cards\/abc\/rulings/);
   assert.deepEqual(await fetchCardRulings('zzz', async () => new Response('', { status: 404 })), { card: null, rulings: [] });
 });
+test('live game storage isolates players and detects stale writes', async () => {
+  const { readLiveGame, writeLiveGame } = await import('./live-game-service.mjs');
+  const db = database();
+  const game = {
+    id: 'game-1', turnOrder: ['a', 'b'], events: [],
+    players: [
+      { id: 'a', name: 'Alex', commander: 'Atraxa', life: 40 },
+      { id: 'b', name: 'Blair', commander: 'Korvold', life: 40 },
+    ],
+  };
+  assert.deepEqual(await readLiveGame(db, 'alex'), { revision: null, game: null, undo: [] });
+  const first = await writeLiveGame(db, 'alex', { revision: null, game, undo: [] });
+  assert.ok(first.revision);
+  assert.equal((await readLiveGame(db, 'blair')).game, null);
+  const second = await writeLiveGame(db, 'alex', { revision: first.revision, game: { ...game, turnNumber: 2 }, undo: [game] });
+  assert.ok(second.revision);
+  assert.equal((await writeLiveGame(db, 'alex', { revision: first.revision, game, undo: [] })).status, 409);
+  assert.equal((await readLiveGame(db, 'alex')).game.turnNumber, 2);
+  assert.equal((await writeLiveGame(db, 'alex', { revision: second.revision, game: null, undo: [game] })).status, 400);
+  assert.ok((await writeLiveGame(db, 'alex', { revision: second.revision, game: null, undo: [] })).revision);
+  assert.equal((await readLiveGame(db, 'alex')).game, null);
+});
+
+test('live games accept at most six players', async () => {
+  const { writeLiveGame, validateLiveCommanders } = await import('./live-game-service.mjs');
+  const db = database();
+  const players = Array.from({ length: 7 }, (_, index) => ({
+    id: `p${index}`, name: `Player ${index}`, commander: 'Sol Ring', life: 37,
+  }));
+  const game = { id: 'six', events: [], turnOrder: players.slice(0, 6).map((player) => player.id), players: players.slice(0, 6) };
+  assert.ok((await writeLiveGame(db, 'alex', { revision: null, game, undo: [] })).revision);
+  assert.equal((await writeLiveGame(db, 'blair', { revision: null, game: { ...game, players }, undo: [] })).status, 400);
+  const rows = players.map((player) => ({ player: player.name, commander: player.commander }));
+  assert.equal((await validateLiveCommanders(db, rows, async () => { throw new Error('Unexpected lookup'); })).status, 400);
+  let lookups = 0;
+  assert.equal((await validateLiveCommanders(db, rows.slice(0, 6), async () => { lookups += 1; return { name: 'Sol Ring' }; })).rows.length, 6);
+  assert.equal(lookups, 1);
+});
+
+test('live games verify historical commander names as exact cards', async () => {
+  const { validateLiveCommanders } = await import('./live-game-service.mjs');
+  const { lookupCardName, ScryfallError } = await import('./commanders-service.mjs');
+  const { buildGameRecord } = await import('./games-service.mjs');
+  const db = database();
+  seed(db, buildGameRecord, [games[0]]);
+  const lookups = [];
+  const lookup = (name) => lookupCardName(name, async (url) => {
+    const params = new URL(url).searchParams;
+    lookups.push(params.toString());
+    if (params.get('exact') === 'Atraxa') return new Response('', { status: 404 });
+    if (params.get('fuzzy') === 'Atraxa') return Response.json({ object: 'card', name: "Atraxa, Praetors' Voice" });
+    return Response.json({ object: 'card', name: params.get('exact') });
+  });
+  const invalid = await validateLiveCommanders(db, [
+    { player: 'Alex', commander: 'Atraxa' }, { player: 'Blair', commander: 'Korvold' },
+  ], lookup);
+  assert.match(invalid.error, /Did you mean "Atraxa, Praetors' Voice"/);
+  assert.ok(lookups.some((query) => query === 'exact=Atraxa'));
+  const valid = await validateLiveCommanders(db, [
+    { player: 'Alex', commander: "Atraxa, Praetors' Voice" }, { player: 'Blair', commander: 'Korvold' },
+  ], lookup);
+  assert.equal(valid.rows[0].commander, "Atraxa, Praetors' Voice");
+  assert.ok(lookups.some((query) => query === 'exact=Korvold'));
+  const unavailable = await validateLiveCommanders(db, [
+    { player: 'Alex', commander: 'Atraxa' }, { player: 'Blair', commander: 'Korvold' },
+  ], async () => { throw new ScryfallError('unavailable'); });
+  assert.equal(unavailable.status, 503);
+});
+
+test('live game API requires login and same-origin writes', async () => {
+  const { default: worker } = await import('./auth-worker.mjs');
+  const db = database();
+  const env = {
+    SESSION_SECRET: 'test-secret-with-more-than-thirty-two-bytes',
+    AUTH_PLAYERS_BASE64: Buffer.from(JSON.stringify([{ username: 'alex', displayName: 'Alex' }])).toString('base64url'),
+    AUDIT_DB: db, GAMES_DB: db, ASSETS: { fetch: async () => new Response('asset') },
+  };
+  const call = (path, init) => worker.fetch(new Request(`https://example.test${path}`, init), env);
+  assert.equal((await call('/api/live-game')).status, 401);
+  const login = await call('/api/auth/login', {
+    method: 'POST', headers: { Origin: 'https://example.test', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'alex', password: 'commander-alex' }),
+  });
+  const cookie = await finishLogin(call, login);
+  const body = JSON.stringify({ revision: null, game: null, undo: [] });
+  assert.equal((await call('/api/live-game', { method: 'PUT', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body })).status, 403);
+  const response = await call('/api/live-game', { method: 'PUT', headers: { Cookie: cookie, Origin: 'https://example.test', 'Content-Type': 'application/json' }, body });
+  assert.equal(response.status, 200);
+  assert.ok((await response.json()).revision);
+  const active = await call('/api/live-game', { headers: { Cookie: cookie } });
+  assert.equal(active.headers.get('Cache-Control'), 'private, no-store');
+  const invalid = await call('/api/live-game/validate', {
+    method: 'POST',
+    headers: { Cookie: cookie, Origin: 'https://example.test', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ rows: [{ player: 'Alex', commander: '' }, { player: 'Blair', commander: 'Atraxa' }] }),
+  });
+  assert.equal(invalid.status, 400);
+});
+
+test('finishing a live game saves history once and rejects stale revisions', async () => {
+  const { writeLiveGame, readLiveGame, finishLiveGame } = await import('./live-game-service.mjs');
+  const { getGame } = await import('./game-entry-service.mjs');
+  const db = database();
+  const active = {
+    id: 'live-1', date: '2026-01-02', turnOrder: ['a', 'b'], events: [],
+    players: [
+      { id: 'a', name: 'Alex', commander: 'Atraxa', life: 40 },
+      { id: 'b', name: 'Blair', commander: 'Korvold', life: 0 },
+    ],
+  };
+  const stored = await writeLiveGame(db, 'alex', { revision: null, game: active, undo: [] });
+  const completed = {
+    id: active.id, date: active.date,
+    playerRows: [
+      { player: 'Alex', commander: 'Atraxa', place: 1, kills: 1, turnKilled: null, killed: ['Blair'] },
+      { player: 'Blair', commander: 'Korvold', place: 2, kills: 0, turnKilled: 3, killed: [] },
+    ],
+    finishOrder: ['Alex', 'Blair'], liveSummary: { turnNumber: 4, recordStats: { durationMinutes: 25 } },
+  };
+  assert.equal((await finishLiveGame(db, 'alex', { revision: crypto.randomUUID(), game: completed })).status, 409);
+  assert.equal(await getGame(db, active.id), null);
+  const result = await finishLiveGame(db, 'alex', { revision: stored.revision, game: completed });
+  assert.equal(result.id, active.id);
+  assert.equal((await getGame(db, active.id)).liveSummary.recordStats.durationMinutes, 25);
+  assert.equal((await readLiveGame(db, 'alex')).game, null);
+  assert.equal((await finishLiveGame(db, 'alex', { revision: stored.revision, game: completed })).id, active.id);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM games').get().count, 1);
+});
+
+test('live game completion rolls back on a history ID collision', async () => {
+  const { writeLiveGame, readLiveGame, finishLiveGame } = await import('./live-game-service.mjs');
+  const { buildGameRecord } = await import('./games-service.mjs');
+  const db = database();
+  seed(db, buildGameRecord, [games[0]]);
+  const active = {
+    id: 'one', date: games[0].date, turnOrder: ['a', 'b'], events: [],
+    players: [
+      { id: 'a', name: 'Alex', commander: 'Atraxa', life: 40 },
+      { id: 'b', name: 'Blair', commander: 'Korvold', life: 0 },
+    ],
+  };
+  const stored = await writeLiveGame(db, 'alex', { revision: null, game: active, undo: [] });
+  const completed = {
+    ...games[0],
+    playerRows: [
+      { player: 'Alex', commander: 'Atraxa', place: 1, kills: 1, turnKilled: null, killed: ['Blair'] },
+      { player: 'Blair', commander: 'Korvold', place: 2, kills: 0, turnKilled: 2, killed: [] },
+    ],
+  };
+  await assert.rejects(finishLiveGame(db, 'alex', { revision: stored.revision, game: completed }));
+  assert.equal((await readLiveGame(db, 'alex')).game.id, 'one');
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM game_participants').get().count, 2);
+});
+
+test('live game schema upgrades an existing table without deleting state', () => {
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec("CREATE TABLE live_games (username TEXT PRIMARY KEY, revision TEXT NOT NULL, state TEXT NOT NULL, undo TEXT NOT NULL); INSERT INTO live_games VALUES ('alex', 'old', 'null', '[]')");
+  sqlite.exec(fs.readFileSync('migrations/games.sql', 'utf8'));
+  assert.equal(sqlite.prepare('SELECT revision FROM live_games WHERE username = ?').get('alex').revision, 'old');
+  assert.ok(sqlite.prepare("SELECT name FROM sqlite_master WHERE name = 'live_game_completions'").get());
+});
+
 test('draft sets and server-backed results validate, persist, import once, and delete', async () => {
   const { fetchDraftSets, listDraftResults, saveDraftResult, deleteDraftResult } = await import('./drafts-service.mjs');
   const sets = await fetchDraftSets(async () => Response.json({ data: [
@@ -309,7 +714,7 @@ test('draft API requires login and only administrators may delete', async () => 
   const call = (path, init) => worker.fetch(new Request(`https://example.test${path}`, init), env);
   assert.equal((await call('/api/drafts')).status, 401);
   const login = await call('/api/auth/login', { method: 'POST', headers: { Origin: 'https://example.test', 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'alex', password: 'commander-alex' }) });
-  const cookie = login.headers.get('Set-Cookie').split(';')[0];
+  const cookie = await finishLogin(call, login);
   const headers = { Cookie: cookie, Origin: 'https://example.test', 'Content-Type': 'application/json' };
   const body = JSON.stringify({ date: '2026-01-02', player: 'Alex', setCode: 'abc', setName: 'Example', wins: 2, losses: 1, ties: 0, placement: 3, colors: [] });
   assert.equal((await call('/api/drafts', { method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body })).status, 403);

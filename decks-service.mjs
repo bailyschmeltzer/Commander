@@ -84,10 +84,11 @@ function statusLabel(row) {
 }
 
 export async function listDecks(db) {
-  const [deckRows, gameRows] = await Promise.all([
+  const [deckRows, gameRows, linkRows] = await Promise.all([
     db.prepare(`SELECT id, name, owner, commander_name, color_identity, power_level, in_rotation, updated_at,
       commander_count, total_cards, duplicate_count, banned_count FROM decks`).all(),
     db.prepare('SELECT raw FROM games ORDER BY date, id').all(),
+    db.prepare('SELECT id, owner, commander, commander_oracle_id, deck_id, url FROM legacy_deck_links ORDER BY owner, commander, id').all(),
   ]);
   const pointsByCommander = new Map(computeRankings(gameRows.results.map((row) => JSON.parse(row.raw)).filter(Boolean))
     .commanders.map((entry) => [identityKey(entry.name), entry.pointsPerGame]));
@@ -102,6 +103,14 @@ export async function listDecks(db) {
     return name ? name[0].toUpperCase() + name.slice(1) : name;
   };
   return {
+    legacyLinks: linkRows.results.map((row) => ({
+      id: row.id,
+      owner: row.owner,
+      commander: row.commander,
+      commanderOracleId: row.commander_oracle_id,
+      deckId: row.deck_id,
+      url: row.url,
+    })),
     decks: deckRows.results.map((row) => ({
       id: row.id,
       name: row.name,

@@ -3,17 +3,23 @@ import { listGameOptions, listGames } from './games-service.mjs';
 import { deleteGame, getGame, saveGame } from './game-entry-service.mjs';
 import { listPlayerStats } from './stats-service.mjs';
 import { listDecks } from './decks-service.mjs';
+import { deleteDeck, readDeck, saveDeck, transferDeck } from './deck-storage-service.mjs';
+import { fetchDeckArts, fetchDeckCard, fetchDeckCollection, searchDeckTokens } from './deck-cards-service.mjs';
 import { ScryfallError, autocompleteCardNames, fetchCardRulings, fetchCommanderSelection, fetchKeywordCatalog, fetchKeywordReminder } from './commanders-service.mjs';
 import { listCommanderStats, listRankings, setCommanderPower } from './rankings-service.mjs';
 import { createCustomRecord, listRecords, saveRecord } from './records-service.mjs';
 import { deleteDraftResult, fetchDraftSets, listDraftResults, saveDraftResult } from './drafts-service.mjs';
+import { finishLiveGame, readLiveGame, validateLiveCommanders, writeLiveGame } from './live-game-service.mjs';
+import { listAuthPlayers, registerGamePlayers } from './auth-players-service.mjs';
 
 const SESSION_COOKIE = 'commander_identity';
-const SESSION_SECONDS = 365 * 24 * 60 * 60;
+const SESSION_SECONDS = 2147483647;
 const MAX_BODY_BYTES = 4096;
 const ADMIN_USERNAME = 'baily';
-const ADMIN_PASSWORD_ITERATIONS = 600000;
+const LEGACY_PASSWORD_ITERATIONS = 600000;
+const FAST_VERIFIER_PREFIX = 'fast1:';
 const ADMIN_VERIFIER_MESSAGE = 'commander-admin-password-v1';
+const PASSWORD_VERIFIER_MESSAGE = 'commander-user-password-v1';
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -55,11 +61,32 @@ async function signingKey(secret) {
   return crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
 }
 
+function verifierBytes(verifier) {
+  return fromBase64url(verifier.startsWith(FAST_VERIFIER_PREFIX) ? verifier.slice(FAST_VERIFIER_PREFIX.length) : verifier);
+}
+
+async function fastPasswordKey(salt, usages) {
+  return crypto.subtle.importKey('raw', salt, { name: 'HMAC', hash: 'SHA-256' }, false, usages);
+}
+
+function fastPasswordMessage(message, password) {
+  return encoder.encode(`${message}\0${password}`);
+}
+
+async function makeFastVerifier(password, salt, message) {
+  const signature = await crypto.subtle.sign('HMAC', await fastPasswordKey(salt, ['sign']), fastPasswordMessage(message, password));
+  return FAST_VERIFIER_PREFIX + base64url(new Uint8Array(signature));
+}
+
+async function verifyFastPassword(password, salt, verifier, message) {
+  return crypto.subtle.verify('HMAC', await fastPasswordKey(salt, ['verify']), verifierBytes(verifier), fastPasswordMessage(message, password));
+}
+
 async function adminVersion(env) {
   if (!env.ADMIN_PASSWORD_SALT && !env.ADMIN_PASSWORD_VERIFIER) return null;
   if (typeof env.ADMIN_PASSWORD_SALT !== 'string' || typeof env.ADMIN_PASSWORD_VERIFIER !== 'string'
     || fromBase64url(env.ADMIN_PASSWORD_SALT).length !== 16
-    || fromBase64url(env.ADMIN_PASSWORD_VERIFIER).length !== 32) {
+    || verifierBytes(env.ADMIN_PASSWORD_VERIFIER).length !== 32) {
     throw new Error('Invalid administrator password configuration');
   }
   const signature = await crypto.subtle.sign(
@@ -71,24 +98,104 @@ async function adminVersion(env) {
 }
 
 async function verifyAdminPassword(password, env) {
+  if (env.ADMIN_PASSWORD_VERIFIER.startsWith(FAST_VERIFIER_PREFIX)) {
+    return verifyFastPassword(password, fromBase64url(env.ADMIN_PASSWORD_SALT), env.ADMIN_PASSWORD_VERIFIER, ADMIN_VERIFIER_MESSAGE);
+  }
   const passwordKey = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveKey']);
   const key = await crypto.subtle.deriveKey(
-    { name: 'PBKDF2', salt: fromBase64url(env.ADMIN_PASSWORD_SALT), iterations: ADMIN_PASSWORD_ITERATIONS, hash: 'SHA-256' },
+    { name: 'PBKDF2', salt: fromBase64url(env.ADMIN_PASSWORD_SALT), iterations: LEGACY_PASSWORD_ITERATIONS, hash: 'SHA-256' },
     passwordKey, { name: 'HMAC', hash: 'SHA-256', length: 256 }, false, ['verify'],
   );
   return crypto.subtle.verify('HMAC', key, fromBase64url(env.ADMIN_PASSWORD_VERIFIER), encoder.encode(ADMIN_VERIFIER_MESSAGE));
 }
 
-async function createSession(username, env, version) {
+async function getCredential(env, username, version) {
+  const row = await env.GAMES_DB.prepare(
+    'SELECT salt, verifier, revision, must_change, admin_version FROM auth_credentials WHERE username = ?',
+  ).bind(username).first();
+  if (username === ADMIN_USERNAME && row && row.admin_version !== version) return null;
+  return row || null;
+}
+
+async function passwordKey(password, salt, usages) {
+  const material = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt, iterations: LEGACY_PASSWORD_ITERATIONS, hash: 'SHA-256' },
+    material, { name: 'HMAC', hash: 'SHA-256', length: 256 }, false, usages,
+  );
+}
+
+async function verifyPassword(password, player, credential, env) {
+  if (credential?.verifier) {
+    if (credential.verifier.startsWith(FAST_VERIFIER_PREFIX)) {
+      return verifyFastPassword(password, fromBase64url(credential.salt), credential.verifier, PASSWORD_VERIFIER_MESSAGE);
+    }
+    const key = await passwordKey(password, fromBase64url(credential.salt), ['verify']);
+    return crypto.subtle.verify('HMAC', key, fromBase64url(credential.verifier), encoder.encode(PASSWORD_VERIFIER_MESSAGE));
+  }
+  if (player.username === ADMIN_USERNAME) return verifyAdminPassword(password, env);
+  const key = await signingKey(env.SESSION_SECRET);
+  const expected = await crypto.subtle.sign('HMAC', key, encoder.encode(`commander-${player.username}`));
+  return crypto.subtle.verify('HMAC', key, expected, encoder.encode(password));
+}
+
+async function savePassword(env, player, credential, version, password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const verifier = await makeFastVerifier(password, salt, PASSWORD_VERIFIER_MESSAGE);
+  const revision = crypto.randomUUID();
+  let statement;
+  if (credential) {
+    statement = env.GAMES_DB.prepare(
+      'UPDATE auth_credentials SET salt = ?, verifier = ?, revision = ?, must_change = 0, admin_version = ? WHERE username = ? AND revision = ?',
+    ).bind(base64url(salt), verifier, revision, version, player.username, credential.revision);
+  } else {
+    statement = env.GAMES_DB.prepare(
+      'INSERT OR IGNORE INTO auth_credentials (username, salt, verifier, revision, must_change, admin_version) VALUES (?, ?, ?, ?, 0, ?)',
+    ).bind(player.username, base64url(salt), verifier, revision, version);
+  }
+  const [result] = await env.GAMES_DB.batch([
+    statement,
+    env.GAMES_DB.prepare(
+      'INSERT INTO auth_audit_outbox (id, occurred_at, action, actor, target) SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM auth_credentials WHERE username = ? AND revision = ?)',
+    ).bind(crypto.randomUUID(), new Date().toISOString(), 'password-change', player.username, player.username, player.username, revision),
+  ]);
+  return (result.meta?.changes ?? result.changes ?? 0) === 1 ? revision : null;
+}
+
+async function upgradeLegacyPassword(env, username, credential, password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const verifier = await makeFastVerifier(password, salt, PASSWORD_VERIFIER_MESSAGE);
+  const result = await env.GAMES_DB.prepare(
+    'UPDATE auth_credentials SET salt = ?, verifier = ? WHERE username = ? AND revision = ? AND verifier = ?',
+  ).bind(base64url(salt), verifier, username, credential.revision, credential.verifier).run();
+  return (result.meta?.changes ?? result.changes ?? 0) === 1;
+}
+
+async function flushPasswordAudit(env) {
+  const { results } = await env.GAMES_DB.prepare(
+    'SELECT id, occurred_at, action, actor, target FROM auth_audit_outbox ORDER BY occurred_at DESC, id DESC LIMIT 1000',
+  ).all();
+  if (!results.length) return;
+  await insertAuditEvents(env.AUDIT_DB, results.map((entry) => ({
+    id: entry.id, occurredAt: entry.occurred_at, result: 'success', action: entry.action,
+    actor: entry.actor, source: 'Server: authentication', entityId: entry.target,
+    detail: entry.action === 'password-reset' ? 'Password reset by administrator' : 'Password changed',
+    metadata: {},
+  })));
+  await env.GAMES_DB.batch(results.map((entry) =>
+    env.GAMES_DB.prepare('DELETE FROM auth_audit_outbox WHERE id = ?').bind(entry.id)));
+}
+
+async function createSession(username, env, version, credentialVersion) {
   const payload = base64url(encoder.encode(JSON.stringify({
-    username, expires: Date.now() + SESSION_SECONDS * 1000,
+    username, credentialVersion, sessionId: crypto.randomUUID(),
     ...(username === ADMIN_USERNAME ? { adminVersion: version } : {}),
   })));
   const signature = await crypto.subtle.sign('HMAC', await signingKey(env.SESSION_SECRET), encoder.encode(payload));
   return `${payload}.${base64url(new Uint8Array(signature))}`;
 }
 
-async function readSession(request, players, env) {
+async function readSession(request, players, env, allowPasswordChange = false) {
   const cookie = (request.headers.get('Cookie') || '').split(';')
     .map((part) => part.trim())
     .find((part) => part.startsWith(`${SESSION_COOKIE}=`));
@@ -100,18 +207,33 @@ async function readSession(request, players, env) {
     const valid = await crypto.subtle.verify('HMAC', await signingKey(env.SESSION_SECRET), fromBase64url(parts[1]), encoder.encode(parts[0]));
     if (!valid) return null;
     payload = JSON.parse(decoder.decode(fromBase64url(parts[0])));
-    if (typeof payload.username !== 'string' || !Number.isSafeInteger(payload.expires) || payload.expires <= Date.now()) return null;
+    if (typeof payload.username !== 'string'
+      || (payload.expires !== undefined && (!Number.isSafeInteger(payload.expires) || payload.expires <= Date.now()))) return null;
   } catch (error) {
     if (error instanceof SyntaxError || error instanceof TypeError || error instanceof DOMException || error.message === 'Invalid session encoding') return null;
     throw error;
   }
   const player = players.find((entry) => entry.username === payload.username);
   if (!player) return null;
+  const revoked = await env.GAMES_DB.prepare('SELECT signature FROM auth_revoked_sessions WHERE signature = ?')
+    .bind(parts[1]).first();
+  if (revoked) return null;
+  let version = null;
   if (player.username === ADMIN_USERNAME) {
-    const version = await adminVersion(env);
+    version = await adminVersion(env);
     if (!version || payload.adminVersion !== version) return null;
   }
-  return { ...player, isAdmin: player.username === ADMIN_USERNAME };
+  const credential = await getCredential(env, player.username, version);
+  if ((payload.credentialVersion || 'temporary') !== (credential?.revision || 'temporary')) return null;
+  const mustChangePassword = player.username !== ADMIN_USERNAME && (!credential || credential.must_change === 1);
+  if (mustChangePassword && !allowPasswordChange) return null;
+  return {
+    ...player, isAdmin: player.username === ADMIN_USERNAME, mustChangePassword,
+    ...(allowPasswordChange ? {
+      credential, adminVersion: version, sessionSignature: parts[1],
+      sessionValue: parts.join('.'), legacySession: payload.expires !== undefined,
+    } : {}),
+  };
 }
 
 function cookieValue(request, value, maxAge) {
@@ -159,7 +281,7 @@ async function handleRequest(request, env, context) {
       throw error;
     }
     const isAdminPage = path === '/admin-logs' || path.startsWith('/admin-logs/') || path.startsWith('/admin-logs.html');
-    const isAuthPath = ['/api/auth/session', '/api/auth/login', '/api/auth/logout'].includes(url.pathname);
+    const isAuthPath = ['/api/auth/session', '/api/auth/login', '/api/auth/logout', '/api/auth/password', '/api/auth/password-reset-request', '/api/admin/reset-password', '/api/admin/password-reset-requests'].includes(url.pathname);
     const isAuditWrite = url.pathname === '/api/audit/events';
     const isAuditRead = url.pathname === '/api/admin/audit';
     const isGameRead = ['/api/games', '/api/games/options', '/api/stats/players', '/api/stats/rankings', '/api/stats/commanders', '/api/decks', '/api/games/detail'].includes(url.pathname);
@@ -168,9 +290,83 @@ async function handleRequest(request, env, context) {
     const isCardLookup = ['/api/commanders', '/api/keywords', '/api/keywords/reminder', '/api/commander-image', '/api/cards/autocomplete', '/api/cards/rulings'].includes(url.pathname);
     const isRecords = url.pathname === '/api/records';
     const isDrafts = url.pathname === '/api/drafts' || url.pathname === '/api/drafts/sets';
-    if (!isAdminPage && !isAuthPath && !isAuditWrite && !isAuditRead && !isGameRead && !isGameWrite && !isPowerWrite && !isCardLookup && !isRecords && !isDrafts) return env.ASSETS.fetch(request);
+    const isLiveGame = ['/api/live-game', '/api/live-game/validate', '/api/live-game/finish'].includes(url.pathname);
+    const isDeckDetail = url.pathname === '/api/decks/detail';
+    const isDeckOwners = url.pathname === '/api/decks/owners';
+    const isDeckCards = url.pathname === '/api/deck-cards';
+    if (!isAdminPage && !isAuthPath && !isAuditWrite && !isAuditRead && !isGameRead && !isGameWrite && !isPowerWrite && !isCardLookup && !isRecords && !isDrafts && !isLiveGame && !isDeckDetail && !isDeckOwners && !isDeckCards) return env.ASSETS.fetch(request);
     try {
-      const players = loadConfig(env);
+      const configuredPlayers = loadConfig(env);
+      let players = await listAuthPlayers(env.GAMES_DB, configuredPlayers);
+      if (isDeckCards) {
+        const player = await readSession(request, players, env);
+        if (!player) return json({ error: 'Login required.' }, 401);
+        try {
+          if (request.method === 'POST') {
+            if (request.headers.get('Origin') !== url.origin) return json({ error: 'Invalid request origin.' }, 403);
+            if (!(request.headers.get('Content-Type') || '').toLowerCase().startsWith('application/json')) return json({ error: 'Expected JSON.' }, 415);
+            const body = await readJsonBody(request, 131072);
+            const result = await fetchDeckCollection(body?.names);
+            return result.error ? json(result, 400) : json(result);
+          }
+          if (request.method !== 'GET') return json({ error: 'Method not allowed.' }, 405, { Allow: 'GET, POST' });
+          const mode = url.searchParams.get('mode');
+          let result;
+          if (mode === 'card') result = await fetchDeckCard(url.searchParams.get('name'));
+          else if (mode === 'token-card') result = await fetchDeckCard(url.searchParams.get('name'), { token: true });
+          else if (mode === 'tokens') result = await searchDeckTokens(url.searchParams.get('q'));
+          else if (mode === 'art') result = await fetchDeckArts(url.searchParams.get('name'), url.searchParams.get('oracleId'));
+          else return json({ error: 'Invalid card lookup.' }, 400);
+          return result.error ? json(result, 400) : json(result);
+        } catch (error) {
+          if (!(error instanceof ScryfallError)) throw error;
+          return json({ error: error.message }, 502);
+        }
+      }
+      if (isDeckOwners) {
+        const player = await readSession(request, players, env);
+        if (!player) return json({ error: 'Login required.' }, 401);
+        if (!player.isAdmin) return json({ error: 'Administrator login required.' }, 403);
+        if (request.method !== 'GET') return json({ error: 'Method not allowed.' }, 405, { Allow: 'GET' });
+        players = await registerGamePlayers(env.GAMES_DB, configuredPlayers);
+        return json({ players: players.map(({ username, displayName }) => ({ username, displayName })) });
+      }
+      if (isDeckDetail) {
+        const player = await readSession(request, players, env);
+        if (!player) return json({ error: 'Login required.' }, 401);
+        if (request.method === 'GET') {
+          const result = await readDeck(env.GAMES_DB, url.searchParams.get('id'));
+          return result.error ? json({ error: result.error }, result.status) : json(result);
+        }
+        if (request.method !== 'PUT' && request.method !== 'PATCH' && request.method !== 'DELETE') {
+          return json({ error: 'Method not allowed.' }, 405, { Allow: 'GET, PUT, PATCH, DELETE' });
+        }
+        if (request.headers.get('Origin') !== url.origin) return json({ error: 'Invalid request origin.' }, 403);
+        if (!(request.headers.get('Content-Type') || '').toLowerCase().startsWith('application/json')) return json({ error: 'Expected JSON.' }, 415);
+        const body = await readJsonBody(request, 1048576);
+        const result = request.method === 'PUT'
+          ? await saveDeck(env.GAMES_DB, player, body, players)
+          : request.method === 'PATCH'
+            ? await transferDeck(env.GAMES_DB, player, body, players)
+            : await deleteDeck(env.GAMES_DB, player.username, body?.id, body?.revision);
+        return result.error ? json({ error: result.error }, result.status) : json(result);
+      }
+      if (isLiveGame) {
+        const player = await readSession(request, players, env);
+        if (!player) return json({ error: 'Login required.' }, 401);
+        if (url.pathname === '/api/live-game' && request.method === 'GET') return json(await readLiveGame(env.GAMES_DB, player.username), 200, { 'Cache-Control': 'private, no-store' });
+        const method = url.pathname === '/api/live-game' ? 'PUT' : 'POST';
+        if (request.method !== method) return json({ error: 'Method not allowed.' }, 405, { Allow: url.pathname === '/api/live-game' ? 'GET, PUT' : 'POST' });
+        if (request.headers.get('Origin') !== url.origin) return json({ error: 'Invalid request origin.' }, 403);
+        if (!(request.headers.get('Content-Type') || '').toLowerCase().startsWith('application/json')) return json({ error: 'Expected JSON.' }, 415);
+        const body = await readJsonBody(request, 262144);
+        const result = url.pathname === '/api/live-game/validate'
+          ? await validateLiveCommanders(env.GAMES_DB, body?.rows)
+          : url.pathname === '/api/live-game/finish'
+            ? await finishLiveGame(env.GAMES_DB, player.username, body)
+            : await writeLiveGame(env.GAMES_DB, player.username, body);
+        return result.error ? json({ error: result.error }, result.status || 400) : json(result);
+      }
       if (isDrafts) {
         const player = await readSession(request, players, env);
         if (!player) return json({ error: 'Login required.' }, 401);
@@ -205,9 +401,13 @@ async function handleRequest(request, env, context) {
           let target;
           try { target = new URL(url.searchParams.get('url') || ''); } catch { target = null; }
           if (!target || target.protocol !== 'https:' || target.hostname !== 'cards.scryfall.io') return json({ error: 'Invalid image URL.' }, 400);
+          const localPreview = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+          const imageUrl = localPreview
+            ? `https://commander.cards45and12.workers.dev/api/commander-image?src=${encodeURIComponent(target.href)}`
+            : target.href;
           let upstream;
           try {
-            upstream = await fetch(target.toString(), { headers: { 'User-Agent': 'CommanderTracker/1.0', Accept: 'image/*' } });
+            upstream = await fetch(imageUrl, { headers: { 'User-Agent': 'CommanderTracker/1.0', Accept: 'image/*' } });
           } catch {
             return json({ error: 'Image unavailable.' }, 502);
           }
@@ -241,6 +441,7 @@ async function handleRequest(request, env, context) {
         if (request.method !== 'GET') return json({ error: 'Method not allowed.' }, 405, { Allow: 'GET' });
         const player = await readSession(request, players, env);
         if (!player?.isAdmin) return json({ error: 'Administrator login required.' }, 403);
+        await flushPasswordAudit(env);
         const result = await listAuditEvents(env.AUDIT_DB, url.searchParams);
         return result ? json(result) : json({ error: 'Invalid log filters.' }, 400);
       }
@@ -337,23 +538,104 @@ async function handleRequest(request, env, context) {
         headers.set('Cache-Control', 'private, no-store');
         return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
       }
+      if (url.pathname === '/api/admin/password-reset-requests' && request.method === 'GET') {
+        const admin = await readSession(request, players, env);
+        if (!admin?.isAdmin) return json({ error: 'Administrator login required.' }, 403);
+        const { results } = await env.GAMES_DB.prepare(
+          'SELECT username, requested_at FROM auth_reset_requests ORDER BY requested_at',
+        ).all();
+        return json({ requests: results.map((entry) => ({
+          username: entry.username,
+          displayName: players.find((player) => player.username === entry.username)?.displayName || entry.username,
+          requestedAt: entry.requested_at,
+        })) });
+      }
       if (url.pathname === '/api/auth/session' && request.method === 'GET') {
-        const player = await readSession(request, players, env);
-        return json({ user: player ? { username: player.username, displayName: player.displayName, isAdmin: player.isAdmin } : null });
+        const player = await readSession(request, players, env, true);
+        if (!player) return json({ user: null });
+        let session = player.sessionValue;
+        if (player.legacySession) {
+          session = await createSession(player.username, env, player.adminVersion, player.credential?.revision || 'temporary');
+          await env.GAMES_DB.prepare('INSERT OR IGNORE INTO auth_revoked_sessions (signature) VALUES (?)')
+            .bind(player.sessionSignature).run();
+        }
+        return json({ user: { username: player.username, displayName: player.displayName, isAdmin: player.isAdmin, mustChangePassword: player.mustChangePassword } }, 200, {
+          'Set-Cookie': cookieValue(request, session, SESSION_SECONDS),
+        });
       }
       if (request.method !== 'POST' || url.pathname === '/api/auth/session') {
         return json({ error: 'Method not allowed.' }, 405, { Allow: url.pathname === '/api/auth/session' ? 'GET' : 'POST' });
       }
       if (request.headers.get('Origin') !== url.origin) return json({ error: 'Invalid request origin.' }, 403);
       if (url.pathname === '/api/auth/logout') {
+        const player = await readSession(request, players, env, true);
+        if (player) {
+          await env.GAMES_DB.prepare('INSERT OR IGNORE INTO auth_revoked_sessions (signature) VALUES (?)')
+            .bind(player.sessionSignature).run();
+        }
         return json({ user: null }, 200, { 'Set-Cookie': cookieValue(request, '', 0) });
       }
       if (!(request.headers.get('Content-Type') || '').toLowerCase().startsWith('application/json')) {
         return json({ error: 'Expected JSON.' }, 415);
       }
       const body = await readJsonBody(request);
+      if (url.pathname === '/api/auth/password-reset-request') {
+        const target = typeof body?.username === 'string' ? body.username.trim().toLowerCase() : '';
+        if (!target || target.length > 100) return json({ error: 'Enter your username.' }, 400);
+        players = await registerGamePlayers(env.GAMES_DB, configuredPlayers);
+        if (target !== ADMIN_USERNAME && players.some((player) => player.username === target)) {
+          await env.GAMES_DB.prepare(
+            'INSERT OR IGNORE INTO auth_reset_requests (username, requested_at) VALUES (?, ?)',
+          ).bind(target, new Date().toISOString()).run();
+        }
+        return json({ accepted: true }, 202);
+      }
+      if (url.pathname === '/api/auth/password') {
+        const player = await readSession(request, players, env, true);
+        if (!player) return json({ error: 'Login required.' }, 401);
+        const currentPassword = typeof body?.currentPassword === 'string' ? body.currentPassword : '';
+        const newPassword = typeof body?.newPassword === 'string' ? body.newPassword : '';
+        if (newPassword.length < 12 || encoder.encode(newPassword).length > 1024) {
+          return json({ error: 'Choose a password with at least 12 characters and at most 1024 UTF-8 bytes.' }, 400);
+        }
+        if (!player.mustChangePassword && !await verifyPassword(currentPassword, player, player.credential, env)) {
+          return json({ error: 'Current password is incorrect.' }, 401);
+        }
+        if (await verifyPassword(newPassword, player, player.credential, env)) {
+          return json({ error: 'Choose a different password.' }, 400);
+        }
+        const stored = player.credential || (player.isAdmin
+          ? await env.GAMES_DB.prepare('SELECT revision FROM auth_credentials WHERE username = ?').bind(player.username).first()
+          : null);
+        const revision = await savePassword(env, player, stored, player.adminVersion, newPassword);
+        if (!revision) return json({ error: 'Password changed in another session. Log in again.' }, 409);
+        const session = await createSession(player.username, env, player.adminVersion, revision);
+        return json({ user: { username: player.username, displayName: player.displayName, isAdmin: player.isAdmin, mustChangePassword: false } }, 200, {
+          'Set-Cookie': cookieValue(request, session, SESSION_SECONDS),
+        });
+      }
+      if (url.pathname === '/api/admin/reset-password') {
+        const admin = await readSession(request, players, env);
+        if (!admin?.isAdmin) return json({ error: 'Administrator login required.' }, 403);
+        const target = typeof body?.username === 'string' ? body.username.trim().toLowerCase() : '';
+        players = await registerGamePlayers(env.GAMES_DB, configuredPlayers);
+        if (!players.some((player) => player.username === target) || target === ADMIN_USERNAME) {
+          return json({ error: 'Choose a non-administrator account.' }, 400);
+        }
+        await env.GAMES_DB.batch([
+          env.GAMES_DB.prepare(
+            'INSERT INTO auth_credentials (username, salt, verifier, revision, must_change, admin_version) VALUES (?, NULL, NULL, ?, 1, NULL) ON CONFLICT(username) DO UPDATE SET salt = NULL, verifier = NULL, revision = excluded.revision, must_change = 1, admin_version = NULL',
+          ).bind(target, crypto.randomUUID()),
+          env.GAMES_DB.prepare(
+            'INSERT INTO auth_audit_outbox (id, occurred_at, action, actor, target) VALUES (?, ?, ?, ?, ?)',
+          ).bind(crypto.randomUUID(), new Date().toISOString(), 'password-reset', admin.username, target),
+          env.GAMES_DB.prepare('DELETE FROM auth_reset_requests WHERE username = ?').bind(target),
+        ]);
+        return json({ reset: true });
+      }
       const username = typeof body?.username === 'string' ? body.username.trim().toLowerCase() : '';
       const password = typeof body?.password === 'string' ? body.password : '';
+      players = await registerGamePlayers(env.GAMES_DB, configuredPlayers);
       const player = players.find((entry) => entry.username === username);
       if (player) context.attemptedUsername = player.username;
       let version = null;
@@ -361,17 +643,25 @@ async function handleRequest(request, env, context) {
         version = await adminVersion(env);
         if (!version) return json({ error: 'Administrator password is not configured. Run npm run auth:admin-password.' }, 503);
       }
-      const validPassword = player && (version
-        ? await verifyAdminPassword(password, env)
-        : password === `commander-${username}`);
+      const credential = player ? await getCredential(env, username, version) : null;
+      const validPassword = player && await verifyPassword(password, player, credential, env);
       if (!validPassword) {
         return json({ error: 'Invalid username or password.' }, 401);
       }
-      const session = await createSession(player.username, env, version);
-      return json({ user: { username: player.username, displayName: player.displayName, isAdmin: Boolean(version) } }, 200, {
+      if (credential?.verifier && !credential.verifier.startsWith(FAST_VERIFIER_PREFIX)
+        && !await upgradeLegacyPassword(env, player.username, credential, password)) {
+        return json({ error: 'Password changed in another session. Log in again.' }, 409);
+      }
+      const session = await createSession(player.username, env, version, credential?.revision || 'temporary');
+      const mustChangePassword = !version && (!credential || credential.must_change === 1);
+      return json({ user: { username: player.username, displayName: player.displayName, isAdmin: Boolean(version), mustChangePassword } }, 200, {
         'Set-Cookie': cookieValue(request, session, SESSION_SECONDS),
       });
     } catch (error) {
+      if (isLiveGame) {
+        console.error('Live game service error:', error);
+        return json({ error: 'Live game storage is unavailable.' }, 503);
+      }
       if (isRecords) return json({ error: 'Records are unavailable.' }, 503);
       console.error(isGameRead ? 'Game history error:' : isAuditRead || isAuditWrite ? 'Audit service error:' : 'Identity service error:', error);
       if (isGameRead || isGameWrite) return json({ error: 'Game history is unavailable.' }, 503);

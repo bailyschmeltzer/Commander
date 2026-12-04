@@ -74,10 +74,6 @@
     });
   }
 
-  function proxiedImage(uri) {
-    return uri ? `/api/commander-image?url=${encodeURIComponent(uri)}` : '';
-  }
-
   async function requestJson(path) {
     const response = await fetch(path, { credentials: 'same-origin' });
     if (!response.ok) throw new Error(response.status === 401 ? 'Log in to look up cards.' : 'Card lookup is unavailable right now.');
@@ -119,7 +115,7 @@
       card.cardFaces.forEach((face) => {
         if (face.imageUri) {
           const image = document.createElement('img');
-          image.src = proxiedImage(face.imageLargeUri || face.imageUri);
+          image.src = cardImageUrl(face.imageLargeUri || face.imageUri);
           image.alt = face.name || card.name;
           image.className = 'rulings-card-image';
           image.loading = 'lazy';
@@ -129,7 +125,7 @@
       imageCol.appendChild(wrap);
     } else if (card.imageUri) {
       const image = document.createElement('img');
-      image.src = proxiedImage(card.imageLargeUri || card.imageUri);
+      image.src = cardImageUrl(card.imageLargeUri || card.imageUri);
       image.alt = card.name;
       image.className = 'rulings-card-image';
       image.loading = 'lazy';

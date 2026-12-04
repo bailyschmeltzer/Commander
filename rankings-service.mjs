@@ -240,6 +240,7 @@ function computeCommanderEntries(games, commanderMap) {
     firstBloods: entry.firstBloods,
     points: entry.points,
     avgPlace: entry.placementGames ? entry.placementTotal / entry.placementGames : null,
+    placementGames: entry.placementGames,
     pointsPerGame: entry.points / entry.games,
     winRate: (entry.wins / entry.games) * 100,
   })).sort(compareAggregates);

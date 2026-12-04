@@ -71,13 +71,15 @@ export function mapCommanderCard(card) {
   };
 }
 
-async function scryfallJson(fetchImpl, url) {
+export async function scryfallJson(fetchImpl, url, options = {}) {
   let response;
   try {
     response = await fetchImpl(url, {
+      ...options,
       headers: {
         Accept: 'application/json;q=0.9,*/*;q=0.8',
         'User-Agent': 'CommanderTracker/1.0 (+https://github.com/bailyschmeltzer/Commander)',
+        ...options.headers,
       },
     });
   } catch {

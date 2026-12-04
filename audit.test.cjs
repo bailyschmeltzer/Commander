@@ -8,10 +8,12 @@ const vm = require('node:vm');
 function database() {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(fs.readFileSync('migrations/audit.sql', 'utf8'));
+  sqlite.exec(fs.readFileSync('migrations/games.sql', 'utf8'));
   return {
     sqlite,
     prepare(sql) {
       return {
+        all: async () => ({ results: sqlite.prepare(sql).all() }),
         bind(...args) {
           return {
             run: async () => sqlite.prepare(sql).run(...args),
@@ -24,8 +26,10 @@ function database() {
     async batch(statements) {
       sqlite.exec('BEGIN');
       try {
-        for (const statement of statements) await statement.run();
+        const results = [];
+        for (const statement of statements) results.push(await statement.run());
         sqlite.exec('COMMIT');
+        return results;
       } catch (error) {
         sqlite.exec('ROLLBACK');
         throw error;
@@ -46,6 +50,7 @@ function environment(db) {
     ADMIN_PASSWORD_SALT: salt.toString('base64url'),
     ADMIN_PASSWORD_VERIFIER: createHmac('sha256', key).update('commander-admin-password-v1').digest('base64url'),
     AUDIT_DB: db,
+    GAMES_DB: db,
     ASSETS: { fetch: async () => new Response('asset') },
   };
 }
@@ -65,7 +70,12 @@ function post(body, cookie = '') {
 async function login(worker, env, username, password) {
   const response = await request(worker, env, '/api/auth/login', post({ username, password }));
   assert.equal(response.status, 200);
-  return response.headers.get('Set-Cookie').split(';')[0];
+  const cookie = response.headers.get('Set-Cookie').split(';')[0];
+  if (username === 'baily') return cookie;
+  const changed = await request(worker, env, '/api/auth/password', post({ newPassword: 'new-test-password-only' }, cookie));
+  assert.equal(changed.status, 200);
+  env.GAMES_DB.sqlite.prepare('DELETE FROM auth_audit_outbox WHERE actor = ?').run(username);
+  return changed.headers.get('Set-Cookie').split(';')[0];
 }
 
 test('audit records changes and failures, excludes successful reads and logins, and is admin-only', async () => {
@@ -116,6 +126,55 @@ test('audit records changes and failures, excludes successful reads and logins, 
   assert.deepEqual((await filtered.json()).entries.map((entry) => entry.action), ['game-update']);
   const invalid = await request(worker, env, '/api/admin/audit?action=unknown', { headers: { Cookie: admin } });
   assert.equal(invalid.status, 400);
+});
+
+test('reset requests are unverified, deduplicated and resolved by an audited admin reset', async () => {
+  const { default: worker } = await import('./auth-worker.mjs');
+  const gamesDb = database();
+  const auditDb = database();
+  const env = { ...environment(gamesDb), AUDIT_DB: auditDb };
+  const admin = await login(worker, env, 'baily', 'private-test-password-only');
+  const player = await login(worker, env, 'alex', 'commander-alex');
+  const requestReset = () => request(worker, env, '/api/auth/password-reset-request', post({ username: 'Alex' }));
+  assert.equal((await requestReset()).status, 202);
+  assert.equal((await requestReset()).status, 202);
+  const unknown = await request(worker, env, '/api/auth/password-reset-request', post({ username: 'unknown' }));
+  assert.deepEqual(await unknown.json(), { accepted: true });
+  assert.equal((await request(worker, env, '/api/admin/password-reset-requests')).status, 403);
+  assert.equal((await request(worker, env, '/api/admin/password-reset-requests', { headers: { Cookie: player } })).status, 403);
+  const pending = await request(worker, env, '/api/admin/password-reset-requests', { headers: { Cookie: admin } });
+  const requests = (await pending.json()).requests;
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].username, 'alex');
+  assert.equal((await request(worker, env, '/api/admin/reset-password', post({ username: 'alex' }, player))).status, 403);
+  const reset = await request(worker, env, '/api/admin/reset-password', post({ username: 'alex' }, admin));
+  assert.equal(reset.status, 200);
+  assert.deepEqual((await (await request(worker, env, '/api/admin/password-reset-requests', { headers: { Cookie: admin } })).json()).requests, []);
+  assert.equal(gamesDb.sqlite.prepare('SELECT COUNT(*) AS count FROM auth_audit_outbox').get().count, 1);
+  const logs = await request(worker, env, '/api/admin/audit?action=password-reset', { headers: { Cookie: admin } });
+  const entry = (await logs.json()).entries[0];
+  assert.equal(entry.actor, 'baily');
+  assert.equal(entry.entity_id, 'alex');
+  assert.equal(entry.detail, 'Password reset by administrator');
+  assert.equal(gamesDb.sqlite.prepare('SELECT COUNT(*) AS count FROM auth_audit_outbox').get().count, 0);
+  assert.equal(JSON.stringify(entry).includes('commander-alex'), false);
+  assert.equal((await request(worker, env, '/api/admin/audit?action=password-reset', { headers: { Cookie: admin } })).status, 200);
+  assert.equal(auditDb.sqlite.prepare("SELECT COUNT(*) AS count FROM audit_events WHERE action = 'password-reset'").get().count, 1);
+});
+
+test('password audit stays queued if audit storage fails and is delivered after recovery', async () => {
+  const { default: worker } = await import('./auth-worker.mjs');
+  const gamesDb = database();
+  const auditDb = database();
+  const env = { ...environment(gamesDb), AUDIT_DB: auditDb };
+  const admin = await login(worker, env, 'baily', 'private-test-password-only');
+  const brokenEnv = { ...env, AUDIT_DB: { prepare() { throw new Error('test audit unavailable'); } } };
+  const reset = await request(worker, brokenEnv, '/api/admin/reset-password', post({ username: 'alex' }, admin));
+  assert.equal(reset.status, 200);
+  assert.equal(gamesDb.sqlite.prepare('SELECT COUNT(*) AS count FROM auth_audit_outbox').get().count, 1);
+  const logs = await request(worker, env, '/api/admin/audit?action=password-reset', { headers: { Cookie: admin } });
+  assert.equal((await logs.json()).entries[0].entity_id, 'alex');
+  assert.equal(gamesDb.sqlite.prepare('SELECT COUNT(*) AS count FROM auth_audit_outbox').get().count, 0);
 });
 
 test('audit expires old entries, prevents actor misattribution, and reports database failure', async () => {

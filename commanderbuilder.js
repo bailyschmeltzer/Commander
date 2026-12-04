@@ -390,7 +390,7 @@
     const sources = [card.imageUri, card.imageLargeUri, card.imagePngUri,
       ...faceCards.flatMap((face) => [face.imageUri, face.imageLargeUri, face.imagePngUri])];
     return [...new Set(sources.map((value) => String(value || '').trim()).filter(Boolean))]
-      .map((value) => `/api/commander-image?url=${encodeURIComponent(value)}`);
+      .map(cardImageUrl);
   }
 
   function attachImageFallback(card) {

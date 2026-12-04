@@ -20,7 +20,7 @@
   </head>
   <body class="page-deckbuilder">
     <div class="app-shell">
-      <!-- Page title, sync controls, and top-level actions. -->
+      <!-- Page title, login, and top-level actions. -->
       <header>
         <div class="deck-builder-title-row">
           <h1 id="deck-builder-title">Deck Builder</h1>
@@ -32,14 +32,36 @@
             <input id="sync-user" type="text" placeholder="Display name" autocomplete="username" />
             <input id="sync-token" type="password" placeholder="Pod access code" autocomplete="current-password" />
             <button type="button" id="sync-connect" class="secondary-button">Connect</button>
-            <button type="button" id="sync-now" class="secondary-button">Sync now</button>
             <button type="button" id="sync-disconnect" class="secondary-button">Disconnect</button>
           </div>
-          <small id="sync-status" class="sync-status status-muted">Cloud sync not connected.</small>
+          <small id="storage-status" class="sync-status status-error" role="status" aria-live="polite" hidden></small>
         </div>
-        <div class="deck-builder-hero-actions">
-          <a href="decklists.html" class="secondary-button page-action-link">Back to Decks</a>
-        </div>
+        <nav class="page-switch" aria-label="Primary">
+          <button type="button" class="page-switch-toggle secondary-button" aria-expanded="false">Browse Pages</button>
+          <div class="page-switch-panel">
+            <div class="page-switch-panel-header">
+              <p class="page-switch-kicker">Commander</p>
+              <h2>Browse the app</h2>
+              <p>Jump between tracking, stats, and deck tools from one clean menu.</p>
+            </div>
+            <div class="page-switch-grid">
+              <a href="index.html" class="page-link">Game Tracker</a>
+              <a href="livegame.html" class="page-link">Live Tracker</a>
+              <a href="rankings.html" class="page-link">Pod Rankings</a>
+              <a href="player.html" class="page-link">Player Stats</a>
+              <a href="commander.html" class="page-link">Commander Stats</a>
+              <a href="history.html" class="page-link">Full History</a>
+              <a href="decklists.html" class="page-link">Deck Lists</a>
+              <a href="deckselector.html" class="page-link">Deck Selector</a>
+              <a href="commanderbuilder.html" class="page-link">Commander Builder</a>
+              <a href="records.html" class="page-link">Pod Records</a>
+              <a href="keywords.html" class="page-link">Keyword Glossary</a>
+              <a href="rulings.html" class="page-link">Card Rulings</a>
+              <a href="playtest.html" class="page-link">Playtest Lab</a>
+              <a href="admin-logs.html" class="page-link">Admin Logs</a>
+            </div>
+          </div>
+        </nav>
       </header>
 
       <!-- Primary page content. -->
@@ -54,12 +76,9 @@
             </div>
             <div class="field">
               <label for="deck-builder-owner">Owner</label>
-              <div class="combined-input-wrapper">
-                <input id="deck-builder-owner" class="lookup-input" type="text" list="player-list" placeholder="Who owns this deck?" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" />
-                <button type="button" class="dropdown-button" title="Show players">▼</button>
-                <div id="deck-builder-owner-menu" class="dropdown-menu"></div>
-              </div>
-              <datalist id="player-list"></datalist>
+              <select id="deck-builder-owner" disabled></select>
+              <button type="button" id="deck-builder-change-owner" class="secondary-button deck-builder-change-owner" hidden disabled>Change Owner</button>
+              <small id="deck-builder-owner-help" role="status" hidden></small>
             </div>
             <div class="field">
               <label for="deck-builder-power-level">Power Level</label>
@@ -79,7 +98,7 @@
               <strong id="deck-builder-card-count">0 / 100</strong>
             </div>
             <div class="deck-builder-action-buttons">
-              <p id="deck-builder-save-status" class="deck-builder-save-status status-muted">Changes saved locally.</p>
+              <p id="deck-builder-save-status" class="deck-builder-save-status status-muted">Checking login...</p>
               <button type="button" id="deck-builder-undo" class="secondary-button" disabled>↩ Undo</button>
               <button type="button" id="deck-builder-save" class="secondary-button">Save Deck</button>
               <button type="button" id="deck-builder-discard" class="secondary-button deck-builder-discard-button" hidden>Discard Deck</button>
@@ -95,6 +114,7 @@
             <input id="deck-builder-search" type="search" placeholder="Start typing a card name" autocomplete="off" spellcheck="false" />
           </div>
           <p id="deck-builder-search-status" class="deck-builder-search-status status-muted">Search for a card to preview it before adding it to the deck.</p>
+          <p id="deck-builder-image-status" class="status-error" role="status" hidden></p>
           <div id="deck-builder-search-results" class="deck-builder-search-results"></div>
           <div class="field">
             <label for="deck-builder-token-search">Token Search</label>
@@ -177,6 +197,7 @@
       </div>
     </div>
 
+    <script src="card-images.js"></script>
     <script src="deck-rules.js"></script>
     <script src="deckbuilder.js"></script>
     <!-- Shared application logic. -->

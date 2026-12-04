@@ -4,7 +4,7 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '..');
 const destination = path.join(root, '.auth-public');
 const scripts = [
-  'admin-logs.js', 'admin-nav.js', 'app.js', 'audit.js', 'auth.js', 'commanderbuilder.js',
+  'admin-logs.js', 'admin-nav.js', 'app.js', 'audit.js', 'auth.js', 'card-images.js', 'commanderbuilder.js',
   'commanderstats.js', 'deck-rules.js', 'deckbuilder.js', 'decklists.js', 'deckselector.js',
   'drafts.js', 'history.js', 'index.js', 'keywords-data.js', 'keywords.js', 'page-switch.js', 'livegame.js', 'lookup-menu.js', 'player.js',
   'rankings.js', 'records.js',   'rulings.js',

@@ -12,3 +12,43 @@
   flex-wrap: wrap;
   gap: 0.5rem;
 }
+
+.auth-password-dialog {
+  width: min(28rem, calc(100% - 2rem));
+  border: 0;
+  border-radius: 0.75rem;
+  padding: 1.25rem;
+}
+
+.auth-password-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.65);
+}
+
+.auth-password-form,
+.auth-password-form label {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.auth-password-form label[hidden] {
+  display: none;
+}
+
+.auth-password-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.auth-password-status {
+  color: #a11b1b;
+}
+
+.auth-password-request {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.5rem 0;
+}

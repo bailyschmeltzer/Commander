@@ -7,6 +7,13 @@ const { pathToFileURL } = require('node:url');
 
 const root = path.resolve(__dirname, '..');
 const args = process.argv.slice(2);
+const persistIndex = args.indexOf('--persist-to');
+let persistTo = '';
+if (persistIndex !== -1) {
+  if (!args[persistIndex + 1]) throw new Error('--persist-to requires a directory.');
+  persistTo = path.resolve(args[persistIndex + 1]);
+  args.splice(persistIndex, 2);
+}
 const quote = (value) => `'${String(value).replace(/'/g, "''")}'`;
 
 function readSnapshot() {
@@ -61,6 +68,7 @@ async function main() {
     execFileSync(process.execPath, [
       path.join(root, 'node_modules', 'wrangler', 'bin', 'wrangler.js'),
       'd1', 'execute', 'GAMES_DB', '--local', '--config', 'wrangler.auth.jsonc', '--file', file,
+      ...(persistTo ? ['--persist-to', persistTo] : []),
     ], { cwd: root, stdio: 'inherit' });
   } finally {
     if (fs.existsSync(file)) fs.unlinkSync(file);

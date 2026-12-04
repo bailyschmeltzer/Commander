@@ -182,7 +182,7 @@ export async function listAuditEvents(db, search) {
   const page = Number(search.get('page') || '1');
   const size = Number(search.get('size') || '10');
   if (!['all', 'success', 'failed'].includes(result)
-    || !['all', 'authentication', 'request', ...Object.keys(SUCCESS_DETAILS), ...Object.keys(FAILURE_DETAILS)].includes(action)
+    || !['all', 'authentication', 'request', 'password-reset', 'password-change', ...Object.keys(SUCCESS_DETAILS), ...Object.keys(FAILURE_DETAILS)].includes(action)
     || !Number.isSafeInteger(page) || page < 1 || page > 1000000
     || ![10, 50, 100, 1000].includes(size)
     || (from && !/^\d{4}-\d{2}-\d{2}$/.test(from))

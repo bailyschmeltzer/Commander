@@ -291,7 +291,9 @@
   }
 
   function renderMessage(message) {
-    if (tableBody) tableBody.innerHTML = `<tr><td colspan="15">${escapeHtml(message)}</td></tr>`;
+    if (!tableBody) return;
+    tableBody.innerHTML = '<tr><td colspan="15"></td></tr>';
+    tableBody.querySelector('td').textContent = message;
   }
 
   function renderLoading() {

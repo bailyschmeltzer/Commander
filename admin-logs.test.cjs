@@ -44,6 +44,7 @@ test('CSV export includes detailed metadata and protects spreadsheet cells', asy
   let exported;
   const context = vm.createContext({
     document: { getElementById: get, createElement: () => new Element() },
+    window: { addEventListener() {}, setInterval() {} },
     fetch: async () => ({ ok: true, json: async () => ({ entries: [entry], total: 1 }) }),
     URLSearchParams, Blob,
     URL: { createObjectURL(blob) { exported = blob; return 'blob:test'; }, revokeObjectURL() {} },

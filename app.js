@@ -14,20 +14,10 @@ const DECKS_RAPID_ACTION_PERSIST_DEBOUNCE_MS = 0;
 // Cached DOM references used across all pages.
 const playerDatalist = document.getElementById('player-list');
 const commanderDatalist = document.getElementById('commander-list');
-const syncUserInput = document.getElementById('sync-user');
-const syncTokenInput = document.getElementById('sync-token');
-const syncConnectButton = document.getElementById('sync-connect');
-const syncDisconnectButton = document.getElementById('sync-disconnect');
-const syncNowButton = document.getElementById('sync-now');
-const syncStatus = document.getElementById('sync-status');
+const storageStatus = document.getElementById('storage-status');
 const pageSwitch = document.querySelector('.page-switch');
 const pageSwitchToggleButton = document.querySelector('.page-switch-toggle');
 const pageSwitchPanel = document.querySelector('.page-switch-panel');
-
-if (syncStatus) {
-  syncStatus.setAttribute('role', 'status');
-  syncStatus.setAttribute('aria-live', 'polite');
-}
 
 let historySortKey = 'date';
 let historySortDescending = true;
@@ -183,10 +173,9 @@ function removeLocalStorageValue(key) {
 
 function showStorageError() {
   globalThis.CommanderAudit?.failure('storage');
-  if (syncStatus) {
-    syncStatus.textContent = storageErrorMessage;
-    syncStatus.classList.remove('status-neutral', 'status-success', 'status-muted');
-    syncStatus.classList.add('status-error');
+  if (storageStatus) {
+    storageStatus.textContent = storageErrorMessage;
+    storageStatus.hidden = false;
   } else {
     console.error(storageErrorMessage);
   }
@@ -851,24 +840,8 @@ function getDeckBuilderHref(deckId) {
   return `deckbuilder.html${queryString ? `?${queryString}` : ''}`;
 }
 
-function canCurrentUserEditDeck(deck) {
-  return false;
-}
-
-function getDeckReadOnlyMessage(deck) {
-  return 'Read-only: deck editing is unavailable while the backend is being rebuilt.';
-}
-
 function ensureActiveDeckBuilderRecord(options = {}) {
   return window.CommanderDeckBuilder?.ensureActiveDeckBuilderRecord?.(options) || null;
-}
-
-function getDeckBuilderSyncState() {
-  return window.CommanderDeckBuilder?.getSyncState?.() || { activeDeckId: '', hasUnsavedChanges: false };
-}
-
-function hasUnsavedDeckBuilderChanges() {
-  return window.CommanderDeckBuilder?.hasUnsavedDeckBuilderChanges?.() || false;
 }
 
 function applyDeckBuilderDraftMeta(deck) {
@@ -996,6 +969,7 @@ document.querySelectorAll('[data-sort-table]').forEach((table) => {
 });
 
 window.addEventListener('storage', (event) => {
+  if (window.CommanderLiveGame?.hasView?.() || window.CommanderDeckBuilder?.hasView?.()) return;
   if ([
     STORAGE_KEY,
     EXPECTED_POWER_STORAGE_KEY,
@@ -1020,35 +994,14 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
-function flushStateForPageExit({ forceSync = false } = {}) {
+function flushStateForPageExit({ force = false } = {}) {
   if (!localStateHydrated) return;
   const now = Date.now();
-  if (now - pageExitFlushStamp < 250 && !forceSync) {
+  if (now - pageExitFlushStamp < 250 && !force) {
     return;
   }
 
   pageExitFlushStamp = now;
-
-  // Discard uncommitted deck-builder staging BEFORE anything below persists state.
-  // The builder stages edits into appState.decks in memory only — leaving the page
-  // without Save Deck is supposed to discard them — but this exit flush was writing
-  // them into localStorage. That leak is how never-saved "Untitled Deck" records
-  // ended up on the Decks page even though they were never synced to the cloud KV.
-  const deckBuilderSyncState = getDeckBuilderSyncState();
-  if (deckBuilderSyncState.hasUnsavedChanges && deckBuilderSyncState.activeDeckId) {
-    const storedDecks = parseJsonSafe(readLocalStorageValue(DECKS_STORAGE_KEY) || '', []);
-    const storedDecksById = new Map(
-      (Array.isArray(storedDecks) ? storedDecks : [])
-        .map((deck) => [String(deck?.id || ''), deck])
-        .filter(([deckId]) => deckId),
-    );
-    appState = normalizeAppStateData({
-      ...appState,
-      decks: (Array.isArray(appState.decks) ? appState.decks : [])
-        .map((deck) => (deck && deck.id === deckBuilderSyncState.activeDeckId ? storedDecksById.get(deck.id) || null : deck))
-        .filter(Boolean),
-    });
-  }
 
   flushQueuedDeckPersist({ force: true });
   persistLocalState(appState);
@@ -1082,7 +1035,7 @@ function handleInternalPageNavigation(event) {
   }
 
   event.preventDefault();
-  flushStateForPageExit({ forceSync: true });
+  flushStateForPageExit({ force: true });
   window.setTimeout(() => {
     window.location.assign(normalizedHref);
   }, 80);
@@ -1118,24 +1071,11 @@ document.addEventListener('visibilitychange', () => {
 });
 
 window.addEventListener('pagehide', () => {
-  flushStateForPageExit({ forceSync: true });
+  flushStateForPageExit({ force: true });
 });
 
-function setupSyncUi() {
-  if (syncNowButton) syncNowButton.disabled = true;
-  if (syncStatus) {
-    if (storageErrorMessage) {
-      showStorageError();
-    } else {
-      syncStatus.textContent = 'Cloud sync is unavailable while the backend is being rebuilt. Changes are saved on this device only.';
-      syncStatus.classList.remove('status-neutral', 'status-success', 'status-error');
-      syncStatus.classList.add('status-muted');
-    }
-  }
-}
-
 function initializeApp() {
-  if (window.CommanderHistory?.hasView?.() || window.CommanderPlayerStats?.hasView?.() || window.CommanderRankings?.hasView?.() || window.CommanderDeckLibrary?.hasView?.() || window.CommanderDeckSelector?.hasView?.() || window.CommanderBuilderController?.hasView?.() || window.CommanderRecords?.hasView?.() || window.CommanderGameTracker?.hasView?.()) {
+  if (window.CommanderHistory?.hasView?.() || window.CommanderPlayerStats?.hasView?.() || window.CommanderRankings?.hasView?.() || window.CommanderDeckLibrary?.hasView?.() || window.CommanderDeckSelector?.hasView?.() || window.CommanderDeckBuilder?.hasView?.() || window.CommanderBuilderController?.hasView?.() || window.CommanderRecords?.hasView?.() || window.CommanderGameTracker?.hasView?.() || window.CommanderLiveGame?.hasView?.()) {
     // These pages read from the game service, so browser-stored data is not needed here.
     localStateHydrated = false;
   } else {
@@ -1145,8 +1085,6 @@ function initializeApp() {
     activeGameUndoState = loadActiveGameUndoState();
   }
   initializePrimaryMenu();
-  setupSyncUi();
-
   const pendingDeckCommanderPrefill = window.CommanderDeckBuilder?.hasView?.() && !getQueryParam('deckId')
     ? getQueryParam('commander') || ''
     : '';

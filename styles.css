@@ -70,6 +70,10 @@ header p {
   font-size: 0.86rem;
 }
 
+.sync-status[hidden] {
+  display: none;
+}
+
 .page-switch {
   position: relative;
   z-index: 40;
@@ -1134,11 +1138,6 @@ body.is-resizing-table-column * {
     grid-area: seat5;
   }
 
-  .page-live-game.live-table-mode.live-table-mode-5 .live-seat-3 {
-    width: auto;
-    justify-self: stretch;
-  }
-
   .page-live-game.live-table-mode .live-player-card-body {
     position: absolute;
     width: calc(var(--live-card-height, 0px) - 16px);
@@ -1290,11 +1289,6 @@ body.is-resizing-table-column * {
     font-size: clamp(5.4rem, 17vw, 8.5rem);
   }
 
-  .page-live-game.live-table-mode.live-table-mode-5 .live-seat-3 .live-player-life,
-  .page-live-game.live-table-mode.live-table-mode-5 .live-seat-3 .live-player-life-button {
-    font-size: clamp(4rem, 13vw, 5.8rem);
-  }
-
   .page-live-game.live-table-mode .live-quick-action {
     min-height: 0;
     height: 100%;
@@ -1402,33 +1396,15 @@ body.is-resizing-table-column * {
     gap: 4px;
   }
 
-  .page-live-game.live-table-mode.live-table-mode-5 .live-seat-3 .live-player-content-overlay {
-    grid-template-columns: 88px minmax(0, 1fr) 9ch;
-    gap: 6px;
-  }
-
   .page-live-game.live-table-mode .live-player-action-column {
     gap: 4px;
     grid-auto-rows: minmax(0, 1fr);
     min-height: 0;
   }
 
-  .page-live-game.live-table-mode.live-table-mode-5 .live-seat-3 .live-player-action-column {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-rows: repeat(3, minmax(0, 1fr));
-    grid-auto-flow: row;
-    gap: 3px;
-    align-content: stretch;
-  }
-
   .page-live-game.live-table-mode.live-table-mode-5 .live-quick-action {
     padding: 4px 1px;
     font-size: 0.58rem;
-  }
-
-  .page-live-game.live-table-mode.live-table-mode-5 .live-seat-3 .live-quick-action {
-    padding: 3px 4px;
-    font-size: 0.56rem;
   }
 
   .page-live-game.live-table-mode.live-table-mode-5 .live-player-title-block h3 {
@@ -1445,10 +1421,6 @@ body.is-resizing-table-column * {
     justify-content: center;
   }
 
-  .page-live-game.live-table-mode.live-table-mode-5 .live-seat-3 .live-player-card-topline {
-    margin-bottom: 2px;
-  }
-
   .page-live-game.live-table-mode.live-table-mode-5 .live-player-damage-panel {
     padding: 2px 3px;
     font-size: 0.62rem;
@@ -1460,15 +1432,6 @@ body.is-resizing-table-column * {
 
   .page-live-game.live-table-mode.live-table-mode-5 .live-card-damage-list {
     font-size: 0.54rem;
-  }
-
-  .page-live-game.live-table-mode.live-table-mode-5 .live-seat-3 .live-player-toggle-compact {
-    padding: 2px 1px;
-  }
-
-  .page-live-game.live-table-mode.live-table-mode-5 .live-seat-3 .live-player-toggle-compact span {
-    font-size: 0.5rem;
-    line-height: 0.84;
   }
 
   .page-live-game.live-table-mode .live-player-toggle-compact {

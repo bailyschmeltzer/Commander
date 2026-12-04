@@ -1,20 +1,25 @@
 (function () {
   const createButton = document.getElementById('deck-library-create');
+  const importLocalButton = document.getElementById('deck-library-import-local');
+  const importLocalStatus = document.getElementById('deck-library-import-status');
   const playerFilter = document.getElementById('deck-library-player-filter');
   const rotationFilter = document.getElementById('deck-library-rotation-filter');
   const clearFiltersButton = document.getElementById('deck-library-player-filter-clear');
   const tableBody = document.getElementById('deck-library-body');
+  const legacyLinksBody = document.getElementById('legacy-deck-links');
   const columns = 7;
 
   let user;
   let decks = null;
+  let legacyLinks = null;
   let requestId = 0;
   let applyDefaultOwner = false;
 
   if (createButton) {
     createButton.disabled = true;
-    createButton.title = 'Deck editing is unavailable while the backend is being rebuilt.';
+    createButton.title = 'Log in to create a deck.';
   }
+  if (importLocalButton) importLocalButton.disabled = true;
 
   function esc(value) {
     return String(value ?? '')
@@ -24,6 +29,26 @@
 
   function showMessage(message) {
     if (tableBody) tableBody.innerHTML = `<tr><td colspan="${columns}">${esc(message)}</td></tr>`;
+  }
+
+  function renderLegacyLinks() {
+    if (!legacyLinksBody) return;
+    if (!legacyLinks?.length) {
+      legacyLinksBody.textContent = 'No legacy deck links.';
+      return;
+    }
+    legacyLinksBody.innerHTML = `<ul>${legacyLinks.map((entry) => {
+      let href;
+      try {
+        const parsed = new URL(entry.url);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') href = parsed.href;
+      } catch (error) {
+        if (!(error instanceof TypeError)) throw error;
+      }
+      const label = `${entry.owner || 'Unknown owner'} — ${entry.commander || 'Unknown commander'}`;
+      const link = href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">Open link</a>` : 'Invalid link';
+      return `<li>${esc(label)}: ${link}</li>`;
+    }).join('')}</ul>`;
   }
 
   function showLoading() {
@@ -71,7 +96,7 @@
     updateSortableTableIndicators('decks');
 
     if (!decks.length) {
-      showMessage('No built decks yet. Deck creation is unavailable while the backend is being rebuilt.');
+      showMessage('No built decks yet. Create a deck to get started.');
       return;
     }
     if (!visible.length) {
@@ -107,7 +132,9 @@
     if (!user) return;
     const currentRequest = ++requestId;
     decks = null;
+    legacyLinks = null;
     showLoading();
+    if (legacyLinksBody) legacyLinksBody.textContent = 'Loading legacy deck links...';
     try {
       const response = await fetch('/api/decks', { credentials: 'same-origin', cache: 'no-store' });
       let body = null;
@@ -120,14 +147,19 @@
       if (response.status === 401) {
         user = null;
         showMessage('Log in to view decks.');
+        if (legacyLinksBody) legacyLinksBody.textContent = 'Log in to view legacy deck links.';
         return;
       }
-      if (!response.ok || !Array.isArray(body?.decks)) throw new Error(body?.error || 'Decks are unavailable.');
+      if (!response.ok || !Array.isArray(body?.decks) || !Array.isArray(body?.legacyLinks)) throw new Error(body?.error || 'Decks are unavailable.');
       decks = body.decks;
+      legacyLinks = body.legacyLinks;
       render();
+      renderLegacyLinks();
     } catch (error) {
       if (currentRequest !== requestId) return;
-      showMessage(error instanceof TypeError ? 'Unable to reach the deck service.' : error.message);
+      const message = error instanceof TypeError ? 'Unable to reach the deck service.' : error.message;
+      showMessage(message);
+      if (legacyLinksBody) legacyLinksBody.textContent = message;
     }
   }
 
@@ -137,6 +169,67 @@
 
   createButton?.addEventListener('click', () => {
     window.location.href = 'deckbuilder.html?new=1';
+  });
+  importLocalButton?.addEventListener('click', async () => {
+    if (!user || !importLocalStatus) return;
+    let records;
+    try {
+      const state = JSON.parse(localStorage.getItem('commanderTrackerGames') || 'null');
+      const separate = JSON.parse(localStorage.getItem('commanderDeckRecords') || 'null');
+      if (state !== null && typeof state !== 'object') {
+        throw new Error('The saved browser state is not a deck record.');
+      }
+      if (state?.decks != null && !Array.isArray(state.decks)) throw new Error('The saved browser state has an invalid deck list.');
+      if (separate !== null && !Array.isArray(separate)) throw new Error('The saved browser deck list is invalid.');
+      records = [...(Array.isArray(state?.decks) ? state.decks : []), ...(separate || [])];
+    } catch (error) {
+      importLocalStatus.textContent = error instanceof Error ? `Cannot read browser decks: ${error.message}` : 'Cannot read browser decks.';
+      return;
+    }
+    const importingUsername = user.username;
+    const byId = new Map();
+    const ambiguous = new Set();
+    records.forEach((deck) => {
+      if (!deck?.id || deck.ownerUserId !== importingUsername) return;
+      if (byId.has(deck.id) && JSON.stringify(byId.get(deck.id)) !== JSON.stringify(deck)) ambiguous.add(deck.id);
+      else byId.set(deck.id, deck);
+    });
+    const owned = [...byId.values()].filter((deck) => !ambiguous.has(deck.id));
+    if (!owned.length) {
+      importLocalStatus.textContent = ambiguous.size
+        ? `${ambiguous.size} deck(s) have conflicting browser copies; none were imported.`
+        : 'No browser decks owned by this account were found.';
+      return;
+    }
+    const confirmed = await promptLiveConfirm(
+      `Import up to ${owned.length} browser deck(s)? Existing server decks will not be overwritten. Browser copies will be kept.`,
+      { title: 'Import browser decks', confirmLabel: 'Import decks' },
+    );
+    if (!confirmed) return;
+    importLocalButton.disabled = true;
+    let imported = 0;
+    let skipped = 0;
+    try {
+      for (const deck of owned) {
+        if (user?.username !== importingUsername) throw new Error('Login changed; import stopped.');
+        const response = await fetch('/api/decks/detail', {
+          method: 'PUT', credentials: 'same-origin', cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ deck, revision: null }),
+        });
+        const result = await response.json();
+        if (response.status === 409) { skipped += 1; continue; }
+        if (!response.ok) throw new Error(result.error || 'Unable to import a browser deck.');
+        imported += 1;
+      }
+      importLocalStatus.textContent = `Imported ${imported} deck(s); ${skipped} already exist on the server; ${ambiguous.size} have conflicting browser copies. Browser copies were kept.`;
+      await load();
+    } catch (error) {
+      importLocalStatus.textContent = `Imported ${imported} deck(s); ${skipped} already existed. ${error instanceof Error ? error.message : 'Import failed.'} Browser copies were kept.`;
+      await load();
+    } finally {
+      importLocalButton.disabled = !user;
+    }
   });
   playerFilter?.addEventListener('change', render);
   rotationFilter?.addEventListener('change', render);
@@ -150,11 +243,17 @@
     const next = event.detail?.user || null;
     if ((next?.username || null) === (user?.username || null) && user !== undefined) return;
     user = next;
+    if (createButton) {
+      createButton.disabled = !user;
+      createButton.title = user ? '' : 'Log in to create a deck.';
+    }
+    if (importLocalButton) importLocalButton.disabled = !user;
     requestId += 1;
     decks = null;
     applyDefaultOwner = Boolean(user);
     if (!user) {
       showMessage('Log in to view decks.');
+      if (legacyLinksBody) legacyLinksBody.textContent = 'Log in to view legacy deck links.';
       return;
     }
     load();

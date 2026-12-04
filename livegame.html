@@ -20,20 +20,10 @@
   </head>
   <body class="page-live-game">
     <div class="app-shell">
-      <!-- Page title, sync controls, and global navigation. -->
+      <!-- Page title, login, and global navigation. -->
       <header>
         <h1>Live Game Tracker</h1>
         <p>Start a pod, randomize first play, track life and eliminations, then save a full game summary automatically.</p>
-        <div class="sync-panel">
-          <div class="sync-row">
-            <input id="sync-user" type="text" placeholder="Display name" autocomplete="username" />
-            <input id="sync-token" type="password" placeholder="Pod access code" autocomplete="current-password" />
-            <button type="button" id="sync-connect" class="secondary-button">Connect</button>
-            <button type="button" id="sync-now" class="secondary-button">Sync now</button>
-            <button type="button" id="sync-disconnect" class="secondary-button">Disconnect</button>
-          </div>
-          <small id="sync-status" class="sync-status status-muted">Cloud sync not connected.</small>
-        </div>
         <nav class="page-switch" aria-label="Primary">
           <button type="button" class="page-switch-toggle secondary-button" aria-expanded="false">Browse Pages</button>
           <div class="page-switch-panel">
@@ -67,6 +57,7 @@
         <section class="card">
           <h2>Setup</h2>
           <form id="live-game-form" autocomplete="off">
+            <fieldset id="live-setup-fields" disabled>
             <div class="field-grid">
               <div class="field">
                 <label for="live-game-date">Game date</label>
@@ -80,7 +71,7 @@
 
             <div class="field full-width">
               <label>Seats</label>
-              <small>Seat order is table order. First play is randomized from these seats.</small>
+              <small>Enter 2–6 players in clockwise seat order. Use Randomize first play to choose who starts.</small>
               <div class="player-table-wrapper">
                 <table class="player-table live-setup-table">
                   <thead>
@@ -107,10 +98,19 @@
             <div class="actions">
               <button type="submit">Start live game</button>
             </div>
+            </fieldset>
           </form>
         </section>
 
         <section class="card" id="live-active-card">
+          <div id="live-storage-notice" class="live-storage-notice" role="status" aria-live="polite">
+            <span id="live-storage-status">Checking login...</span>
+            <button type="button" id="live-storage-retry" class="secondary-button" hidden>Retry saving</button>
+            <button type="button" id="live-import-legacy" class="secondary-button" hidden>Restore browser game</button>
+            <button type="button" id="live-find-recovery" class="secondary-button" hidden>Recover another tab</button>
+            <button type="button" id="live-download-recovery" class="secondary-button" hidden>Download recovery copy</button>
+            <button type="button" id="live-use-server" class="secondary-button" hidden>Use server game</button>
+          </div>
           <div class="live-active-header">
             <div>
               <h2>Active Game</h2>
@@ -178,6 +178,7 @@
       </main>
     </div>
 
+    <script src="lookup-menu.js"></script>
     <script src="livegame.js"></script>
     <!-- Shared application logic. -->
     <script src="shared-page-ui.js"></script>

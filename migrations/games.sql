@@ -43,6 +43,29 @@ CREATE TABLE IF NOT EXISTS decks (
   banned_count INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS legacy_deck_links (
+  id TEXT PRIMARY KEY,
+  owner TEXT NOT NULL,
+  commander TEXT NOT NULL,
+  commander_oracle_id TEXT NOT NULL,
+  deck_id TEXT NOT NULL,
+  url TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS deck_details (
+  id TEXT PRIMARY KEY,
+  owner_user_id TEXT NOT NULL,
+  revision TEXT NOT NULL,
+  chunk_count INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS deck_detail_chunks (
+  deck_id TEXT NOT NULL REFERENCES deck_details(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  data TEXT NOT NULL,
+  PRIMARY KEY (deck_id, position)
+);
+
 CREATE TABLE IF NOT EXISTS records (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,
@@ -65,4 +88,49 @@ CREATE TABLE IF NOT EXISTS draft_results (
   ties INTEGER NOT NULL,
   placement INTEGER NOT NULL,
   colors TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS live_games (
+  username TEXT PRIMARY KEY,
+  revision TEXT NOT NULL,
+  state TEXT NOT NULL,
+  undo TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS live_game_completions (
+  username TEXT NOT NULL,
+  game_id TEXT NOT NULL,
+  PRIMARY KEY (username, game_id)
+);
+
+CREATE TABLE IF NOT EXISTS auth_credentials (
+  username TEXT PRIMARY KEY,
+  salt TEXT,
+  verifier TEXT,
+  revision TEXT NOT NULL,
+  must_change INTEGER NOT NULL,
+  admin_version TEXT
+);
+
+CREATE TABLE IF NOT EXISTS auth_players (
+  name_key TEXT PRIMARY KEY,
+  username TEXT NOT NULL UNIQUE,
+  display_name TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS auth_revoked_sessions (
+  signature TEXT PRIMARY KEY
+);
+
+CREATE TABLE IF NOT EXISTS auth_reset_requests (
+  username TEXT PRIMARY KEY,
+  requested_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS auth_audit_outbox (
+  id TEXT PRIMARY KEY,
+  occurred_at TEXT NOT NULL,
+  action TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  target TEXT NOT NULL
 );
