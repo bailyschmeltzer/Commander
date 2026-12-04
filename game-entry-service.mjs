@@ -70,7 +70,7 @@ function parseRows(input, canonicalPlayer, canonicalCommander) {
   return { rows };
 }
 
-export function validateGameEntry(rows, { firstBloodPlayer, firstBloodTurn, winningTurn }) {
+export function validateGameEntry(rows, { firstBloodPlayer, firstBloodTurn, winningTurn, isDraw = false }) {
   if (rows.length < 2) return 'Please add at least two players before saving a game.';
   const byName = new Map();
   for (const row of rows) {
@@ -80,10 +80,13 @@ export function validateGameEntry(rows, { firstBloodPlayer, firstBloodTurn, winn
   }
   if (!rows.every((row) => row.place !== null)) return 'Enter a finish place for every player before saving the game.';
   const places = rows.map((row) => row.place).sort((a, b) => a - b);
-  if (places.some((place, index) => place !== index + 1)) return `Finish places must be unique and run from 1 through ${rows.length}.`;
+  const tied = isDraw ? places.filter((place) => place === 1).length : 1;
+  if ((isDraw && tied < 2) || places.some((place, index) => place !== (index < tied ? 1 : index + 1))) {
+    return `Finish places must ${isDraw ? 'tie for first, then ' : 'be unique and '}run through ${rows.length}.`;
+  }
   if (firstBloodPlayer && !byName.has(firstBloodPlayer.toLowerCase())) return 'First blood must match one of the players in this game.';
   if (firstBloodTurn && !firstBloodPlayer) return 'Enter the player who got first blood before adding a first blood turn.';
-  if (firstBloodTurn && winningTurn && firstBloodTurn > winningTurn) return 'First blood turn cannot be later than the winning turn.';
+  if (firstBloodTurn && winningTurn && firstBloodTurn > winningTurn) return 'First blood turn cannot be later than the ending turn.';
   const eliminated = rows.filter((row) => row.place !== 1).sort((a, b) => b.place - a.place);
   for (const row of eliminated) {
     if (row.turnKilled === null) return `${row.player} finished in place ${row.place} and must have an elimination turn.`;
@@ -93,7 +96,7 @@ export function validateGameEntry(rows, { firstBloodPlayer, firstBloodTurn, winn
       return `${eliminated[index].player} finished ahead of ${eliminated[index - 1].player} but is marked eliminated earlier.`;
     }
   }
-  if (winningTurn && eliminated.some((row) => row.turnKilled > winningTurn)) return 'Winning turn cannot be earlier than any recorded elimination turn.';
+  if (winningTurn && eliminated.some((row) => row.turnKilled > winningTurn)) return 'Ending turn cannot be earlier than any recorded elimination turn.';
   if (firstBloodPlayer && firstBloodTurn) {
     const row = byName.get(firstBloodPlayer.toLowerCase());
     if (row.turnKilled !== null && firstBloodTurn > row.turnKilled) {
@@ -177,19 +180,21 @@ export async function saveGame(db, input, { existingId = '', newId = () => crypt
   const firstBloodTurn = optionalInteger(input.firstBloodTurn, 1);
   const winningTurn = optionalInteger(input.winningTurn, 1);
   if (firstBloodTurn.invalid || winningTurn.invalid) return { error: 'Turn numbers must be whole numbers greater than 0.' };
-  const error = validateGameEntry(rows, { firstBloodPlayer, firstBloodTurn: firstBloodTurn.value, winningTurn: winningTurn.value });
-  if (error) return { error };
-  const commanderError = await verifyCommanders(rows, options.commanders, lookupCard);
-  if (commanderError) return commanderError;
   let existing = null;
   if (existingId) {
     existing = await getGame(db, existingId);
     if (!existing) return { error: 'That game no longer exists.', status: 404 };
   }
+  const isDraw = existing?.result === 'draw' && rows.filter((row) => row.place === 1).length > 1;
+  const error = validateGameEntry(rows, { firstBloodPlayer, firstBloodTurn: firstBloodTurn.value, winningTurn: winningTurn.value, isDraw });
+  if (error) return { error };
+  const commanderError = await verifyCommanders(rows, options.commanders, lookupCard);
+  if (commanderError) return commanderError;
   const sorted = rows.slice().sort((a, b) => a.place - b.place);
   const game = buildGameRecord({
     id: existingId || newId(),
     date,
+    ...(isDraw ? { result: 'draw' } : {}),
     playerRows: sorted,
     players: sorted.map((row) => row.player),
     playerCommanders: sorted.map((row) => ({ player: row.player, commander: row.commander })),

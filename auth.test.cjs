@@ -54,6 +54,8 @@ const env = {
   ])).toString('base64url'),
   ADMIN_PASSWORD_SALT: salt.toString('base64url'),
   ADMIN_PASSWORD_VERIFIER: verifier(adminPassword),
+  LOGIN_RATE_LIMITER: { limit: async () => ({ success: true }) },
+  RESET_RATE_LIMITER: { limit: async () => ({ success: true }) },
   GAMES_DB: authDb,
   ASSETS: { fetch: async () => new Response('asset') },
   AUDIT_DB: {
@@ -70,10 +72,83 @@ async function call(path, options = {}, config = env) {
 function post(body) {
   return {
     method: 'POST',
-    headers: { Origin: 'https://example.test', 'Content-Type': 'application/json' },
+    headers: { Origin: 'https://example.test', 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.1' },
     body: JSON.stringify(body),
   };
 }
+
+test('login and reset rate limits use separate per-IP allowances before database access', async () => {
+  const production = JSON.parse(fs.readFileSync('wrangler.production.jsonc', 'utf8'));
+  const local = JSON.parse(fs.readFileSync('wrangler.auth.jsonc', 'utf8'));
+  const names = ['LOGIN_RATE_LIMITER', 'RESET_RATE_LIMITER'];
+  const limits = [10, 3];
+  for (const config of [production, local]) {
+    assert.deepEqual(names.map((name) => {
+      const binding = config.ratelimits.find((entry) => entry.name === name);
+      return binding && binding.simple;
+    }), limits.map((limit) => ({ limit, period: 60 })));
+  }
+  const makeLimiter = (limit) => {
+    const counts = new Map();
+    return { async limit({ key }) {
+      const count = counts.get(key) || 0;
+      counts.set(key, count + 1);
+      return { success: count < limit };
+    } };
+  };
+  const configured = {
+    ...env,
+    LOGIN_RATE_LIMITER: makeLimiter(limits[0]),
+    RESET_RATE_LIMITER: makeLimiter(limits[1]),
+  };
+  const attempt = (route, ip = '192.0.2.1', config = configured) => call(route, {
+    ...post({ username: 'unknown', password: 'wrong' }),
+    headers: { ...post({}).headers, 'CF-Connecting-IP': ip },
+  }, config);
+  for (let i = 0; i < limits[0]; i++) assert.equal((await attempt('/api/auth/login')).status, 401);
+  for (let i = 0; i < limits[1]; i++) assert.equal((await attempt('/api/auth/password-reset-request')).status, 202);
+  const noDatabase = {
+    ...configured,
+    GAMES_DB: { prepare() { throw new Error('unexpected database access'); } },
+    AUDIT_DB: { prepare() { throw new Error('unexpected audit access'); } },
+  };
+  for (const route of ['/api/auth/login', '/api/auth/password-reset-request']) {
+    const blocked = await attempt(route, '192.0.2.1', noDatabase);
+    assert.equal(blocked.status, 429);
+    assert.match((await blocked.json()).error, /too many/i);
+    assert.equal(blocked.headers.get('X-Audit-Status'), null);
+  }
+  assert.equal((await attempt('/api/auth/login', '192.0.2.2')).status, 401);
+  assert.equal((await attempt('/api/auth/password-reset-request', '192.0.2.2')).status, 202);
+  const localRequest = post({ username: 'unknown', password: 'wrong' });
+  delete localRequest.headers['CF-Connecting-IP'];
+  assert.equal((await call('/api/auth/login', localRequest, { ...configured, LOCAL_RATE_LIMIT_KEY: 'local-preview' })).status, 401);
+});
+
+test('authentication rate limiting fails closed when the IP or limiter is unavailable', async () => {
+  const originalError = console.error;
+  console.error = () => {};
+  try {
+    const body = post({ username: 'alex', password: 'commander-alex' });
+    const cases = [
+      [body, { ...env, LOGIN_RATE_LIMITER: undefined }],
+      [{ ...body, headers: { Origin: 'https://example.test', 'Content-Type': 'application/json' } }, env],
+      [body, { ...env, LOGIN_RATE_LIMITER: { limit: async () => { throw new Error('unavailable'); } } }],
+      [body, { ...env, LOGIN_RATE_LIMITER: { limit: async () => ({}) } }],
+    ];
+    for (const [options, config] of cases) {
+      const response = await call('/api/auth/login', options, {
+        ...config,
+        GAMES_DB: { prepare() { throw new Error('unexpected database access'); } },
+        AUDIT_DB: { prepare() { throw new Error('unexpected audit access'); } },
+      });
+      assert.equal(response.status, 503);
+      assert.equal(response.headers.get('X-Audit-Status'), null);
+    }
+  } finally {
+    console.error = originalError;
+  }
+});
 
 async function completePlayerLogin(username = 'alex') {
   const login = await call('/api/auth/login', post({ username, password: `commander-${username}` }));

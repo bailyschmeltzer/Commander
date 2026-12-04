@@ -748,6 +748,57 @@
   grid-column: 1 / -1;
 }
 
+.deck-builder-recommendations-card {
+  grid-column: 1 / -1;
+}
+
+.deck-builder-health {
+  display: grid;
+  gap: 8px;
+}
+
+.deck-builder-health-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.deck-builder-health-row > label:first-child {
+  flex: 1 1 190px;
+}
+
+.deck-builder-health-row input {
+  width: 70px;
+}
+
+.deck-builder-recommendation-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  align-items: end;
+  gap: 12px;
+}
+
+.deck-builder-recommendation-filters label:not(.deck-builder-exclude-gamechangers) {
+  display: grid;
+  gap: 4px;
+}
+
+.deck-builder-recommendation-filters input:not([type="checkbox"]),
+.deck-builder-recommendation-filters select {
+  width: 100%;
+  min-width: 0;
+}
+
+#deck-builder-recommendation-results {
+  display: grid;
+  gap: 8px;
+}
+
+.deck-card-recommendation-face + .deck-card-recommendation-face {
+  margin-top: 8px;
+}
+
 .deck-breakdown-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));

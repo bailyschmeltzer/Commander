@@ -53,7 +53,8 @@ export function buildGameRecord(game) {
   const date = text(game?.date);
   if (!id || !/^[A-Za-z0-9_-]{1,100}$/.test(id) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
   const rows = rowsFromGame(game);
-  const winner = text(Array.isArray(game.finishOrder) ? game.finishOrder[0] : '')
+  const isDraw = game.result === 'draw';
+  const winner = isDraw ? '' : text(Array.isArray(game.finishOrder) ? game.finishOrder[0] : '')
     || rows.find((row) => row.place === 1)?.player
     || rows[0]?.player
     || '';
@@ -61,7 +62,7 @@ export function buildGameRecord(game) {
   return {
     id, date, winner, playerCount: rows.length, totalKills, rows,
     view: {
-      id, date, winner, totalKills,
+      id, date, winner, totalKills, result: isDraw ? 'draw' : 'win',
       notes: typeof game.notes === 'string' ? game.notes : '',
       endingTurn: positiveInteger(game.liveSummary?.turnNumber),
       firstBlood: firstBloodLabel(game),

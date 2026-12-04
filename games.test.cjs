@@ -169,7 +169,7 @@ test('a deck used in history cannot be deleted', async () => {
 test('deck card lookup maps legality, tokens, faces, and bulk results', async () => {
   const { fetchDeckCard, fetchDeckCollection, searchDeckTokens } = await import('./deck-cards-service.mjs');
   const raw = {
-    object: 'card', id: 'print-id', oracle_id: 'oracle-id', name: 'Test',
+    object: 'card', id: 'print-id', oracle_id: 'oracle-id', name: 'Test', color_identity: [],
     type_line: 'Legendary Creature', legalities: { commander: 'legal' }, game_changer: true,
     card_faces: [{ name: 'Front', type_line: 'Creature' }],
   };
@@ -193,6 +193,105 @@ test('deck card lookup maps legality, tokens, faces, and bulk results', async ()
   assert.ok((await fetchDeckCollection([''], mock)).error);
 });
 
+test('recommendation searches validate inputs, constrain legality and identity, and surface Scryfall errors', async () => {
+  const { searchDeckRecommendations } = await import('./deck-cards-service.mjs');
+  const { ScryfallError } = await import('./commanders-service.mjs');
+  const urls = [];
+  const mock = async (url, options) => {
+    urls.push(new URL(url));
+    assert.match(options.headers['User-Agent'], /CommanderTracker/);
+    return Response.json({
+      has_more: true,
+      data: [
+        { id: 'print', oracle_id: 'oracle', name: 'Test card', color_identity: [], legalities: { commander: 'legal' } },
+        { id: 'blue', name: 'Blue card', color_identity: ['U'], legalities: { commander: 'legal' } },
+        { id: 'red', name: 'Red card', color_identity: ['R'], legalities: { commander: 'legal' } },
+        { id: 'banned', name: 'Banned card', color_identity: [], legalities: { commander: 'banned' } },
+      ],
+    });
+  };
+  const result = await searchDeckRecommendations('ramp', 'wu', 2, {}, mock);
+  assert.equal(result.cards[0].isCommanderLegal, true);
+  assert.deepEqual(result.cards.map((card) => card.name), ['Test card', 'Blue card']);
+  assert.equal(result.hasMore, true);
+  assert.match(urls[0].searchParams.get('q'), /game:paper f:commander id<=wu -t:land/);
+  assert.equal(urls[0].searchParams.get('page'), '2');
+  assert.equal(urls[0].searchParams.get('order'), 'edhrec');
+  const colorless = await searchDeckRecommendations('lands', 'c', 1, {}, mock);
+  assert.deepEqual(colorless.cards.map((card) => card.name), ['Test card']);
+  assert.match(urls[1].searchParams.get('q'), /id<=c/);
+  assert.equal((await searchDeckRecommendations('draw', 'wubrg', 20, {}, mock)).hasMore, false);
+  for (const [category, identity, page] of [['__proto__', 'c', 1], ['draw', 'w id:all', 1], ['draw', '', 1], ['draw', 'uw', 1], ['draw', 'c', 21]]) {
+    assert.ok((await searchDeckRecommendations(category, identity, page, {}, mock)).error);
+  }
+  assert.equal(urls.length, 3);
+  assert.deepEqual(await searchDeckRecommendations('draw', 'c', 1, {}, async () => new Response('', { status: 404 })), { cards: [], hasMore: false });
+  await assert.rejects(() => searchDeckRecommendations('draw', 'c', 1, {}, async () => new Response('', { status: 429 })), ScryfallError);
+  await assert.rejects(() => searchDeckRecommendations('draw', 'c', 1, {}, async () => Response.json({})), ScryfallError);
+  await assert.rejects(() => searchDeckRecommendations('draw', 'c', 1, {}, async () => Response.json({ has_more: false, data: [{ name: 'Unknown identity' }] })), ScryfallError);
+});
+
+test('recommendation price caps validate input and filter the displayed printing', async () => {
+  const { searchDeckRecommendations } = await import('./deck-cards-service.mjs');
+  let url;
+  const mock = async (value) => {
+    url = new URL(value);
+    const raw = { color_identity: [], legalities: { commander: 'legal' }, image_uris: { normal: 'shown-art' } };
+    return Response.json({ has_more: true, data: [
+      { ...raw, name: 'Boundary', prices: { usd: '5.00' } },
+      { ...raw, name: 'Over', prices: { usd: '5.01' } },
+      { ...raw, name: 'Foil only', prices: { usd: null, usd_foil: '0.50' } },
+      { ...raw, name: 'Unknown', prices: {} },
+      { ...raw, name: 'Malformed', prices: { usd: '-1' } },
+      { ...raw, name: 'Off color', color_identity: ['R'], prices: { usd: '1.00' } },
+    ] });
+  };
+  const uncapped = await searchDeckRecommendations('draw', 'wu', 1, {}, mock);
+  assert.equal(uncapped.cards.length, 5);
+  assert.equal(uncapped.cards[2].priceUsd, null);
+  assert.doesNotMatch(url.searchParams.get('q'), /usd<=/);
+  const capped = await searchDeckRecommendations('draw', 'wu', 2, { maxPrice: '5.00' }, mock);
+  assert.deepEqual(capped.cards.map((card) => [card.name, card.priceUsd]), [['Boundary', '5.00']]);
+  assert.equal(capped.cards[0].imageUri, 'shown-art');
+  assert.equal(capped.hasMore, true);
+  assert.match(url.searchParams.get('q'), /is:nonfoil usd<=5\.00 prefer:usd-low/);
+  assert.equal(url.searchParams.get('page'), '2');
+  for (const price of ['', '-1', '1.001', '1000000', '1 or id:all', 'NaN']) {
+    assert.ok((await searchDeckRecommendations('draw', 'c', 1, { maxPrice: price }, mock)).error);
+  }
+});
+
+test('recommendation filters combine safely with legality, price and pagination', async () => {
+  const { searchDeckRecommendations } = await import('./deck-cards-service.mjs');
+  let url;
+  const mock = async (value) => {
+    url = new URL(value);
+    const raw = { color_identity: [], legalities: { commander: 'legal' }, prices: { usd: '1.00' } };
+    return Response.json({ has_more: true, data: [
+      { ...raw, name: 'Allowed', game_changer: false },
+      { ...raw, name: 'Game Changer', game_changer: true },
+      { ...raw, name: 'No price', prices: { usd: null } },
+      { ...raw, name: 'Off-color', color_identity: ['R'] },
+    ] });
+  };
+  const filters = { cardType: 'creature', minManaValue: '1', maxManaValue: '3.5', rarity: 'rare',
+    excludeGameChangers: '1', sort: 'usd', maxPrice: '5.00' };
+  const result = await searchDeckRecommendations('draw', 'wu', 2, filters, mock);
+  assert.deepEqual(result.cards.map((card) => card.name), ['Allowed']);
+  assert.equal(result.hasMore, true);
+  assert.match(url.searchParams.get('q'), /id<=wu.*t:creature mv>=1 mv<=3\.5 r:rare -is:gamechanger is:nonfoil usd<=5\.00 prefer:usd-low/);
+  assert.equal(url.searchParams.get('order'), 'usd');
+  assert.equal(url.searchParams.get('dir'), 'asc');
+  assert.equal(url.searchParams.get('page'), '2');
+  for (const invalid of [
+    { cardType: 'creature or id:all' }, { rarity: 'unknown' }, { sort: 'name' },
+    { excludeGameChangers: 'false' }, { minManaValue: '-1' }, { maxManaValue: '1.001' },
+    { minManaValue: '3', maxManaValue: '2' }, { minManaValue: '' },
+  ]) {
+    assert.ok((await searchDeckRecommendations('draw', 'c', 1, invalid, mock)).error);
+  }
+});
+
 test('deck detail API enforces login, origin, ownership and optimistic updates', async () => {
   const { default: worker } = await import('./auth-worker.mjs');
   const db = database();
@@ -200,14 +299,19 @@ test('deck detail API enforces login, origin, ownership and optimistic updates',
     SESSION_SECRET: 'test-secret-with-more-than-thirty-two-bytes',
     AUTH_PLAYERS_BASE64: Buffer.from(JSON.stringify([{ username: 'alex', displayName: 'Alex' }, { username: 'blair', displayName: 'Blair' }])).toString('base64url'),
     AUDIT_DB: db, GAMES_DB: db, ASSETS: { fetch: async () => new Response('asset') },
+    LOGIN_RATE_LIMITER: { limit: async () => ({ success: true }) },
   };
   const call = (path, init) => worker.fetch(new Request(`https://example.test${path}`, init), env);
   const login = async (username) => finishLogin(call, await call('/api/auth/login', {
-    method: 'POST', headers: { Origin: 'https://example.test', 'Content-Type': 'application/json' },
+    method: 'POST', headers: { Origin: 'https://example.test', 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.1' },
     body: JSON.stringify({ username, password: `commander-${username}` }),
   }));
   const alex = await login('alex');
   const blair = await login('blair');
+  assert.equal((await call('/api/deck-cards?mode=recommendations&category=draw&identity=c&page=1')).status, 401);
+  assert.equal((await call('/api/deck-cards?mode=recommendations&category=bad&identity=c&page=1', { headers: { Cookie: alex } })).status, 400);
+  assert.equal((await call('/api/deck-cards?mode=recommendations&category=draw&identity=c&page=1&maxPrice=-1', { headers: { Cookie: alex } })).status, 400);
+  assert.equal((await call('/api/deck-cards?mode=recommendations&category=draw&identity=c&page=1&sort=invalid', { headers: { Cookie: alex } })).status, 400);
   const deck = { id: 'deck-api', name: 'Test', ownerUserId: 'alex', commander: null, secondCommander: null, cards: [], maybeboard: [], tokens: [] };
   assert.equal((await call('/api/decks/detail?id=deck-api')).status, 401);
   const body = JSON.stringify({ deck, revision: null });
@@ -333,13 +437,14 @@ test('game history API requires an authenticated session', async () => {
     SESSION_SECRET: 'test-secret-with-more-than-thirty-two-bytes',
     AUTH_PLAYERS_BASE64: Buffer.from(JSON.stringify([{ username: 'alex', displayName: 'Alex' }])).toString('base64url'),
     AUDIT_DB: db, GAMES_DB: db, ASSETS: { fetch: async () => new Response('asset') },
+    LOGIN_RATE_LIMITER: { limit: async () => ({ success: true }) },
   };
   const call = (path, init) => worker.fetch(new Request(`https://example.test${path}`, init), env);
   assert.equal((await call('/api/games')).status, 401);
   assert.equal((await call('/api/games/options')).status, 401);
   const login = await call('/api/auth/login', {
     method: 'POST',
-    headers: { Origin: 'https://example.test', 'Content-Type': 'application/json' },
+    headers: { Origin: 'https://example.test', 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.1' },
     body: JSON.stringify({ username: 'alex', password: 'commander-alex' }),
   });
   const cookie = await finishLogin(call, login);
@@ -589,11 +694,12 @@ test('live game API requires login and same-origin writes', async () => {
     SESSION_SECRET: 'test-secret-with-more-than-thirty-two-bytes',
     AUTH_PLAYERS_BASE64: Buffer.from(JSON.stringify([{ username: 'alex', displayName: 'Alex' }])).toString('base64url'),
     AUDIT_DB: db, GAMES_DB: db, ASSETS: { fetch: async () => new Response('asset') },
+    LOGIN_RATE_LIMITER: { limit: async () => ({ success: true }) },
   };
   const call = (path, init) => worker.fetch(new Request(`https://example.test${path}`, init), env);
   assert.equal((await call('/api/live-game')).status, 401);
   const login = await call('/api/auth/login', {
-    method: 'POST', headers: { Origin: 'https://example.test', 'Content-Type': 'application/json' },
+    method: 'POST', headers: { Origin: 'https://example.test', 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.1' },
     body: JSON.stringify({ username: 'alex', password: 'commander-alex' }),
   });
   const cookie = await finishLogin(call, login);
@@ -640,6 +746,89 @@ test('finishing a live game saves history once and rejects stale revisions', asy
   assert.equal((await readLiveGame(db, 'alex')).game, null);
   assert.equal((await finishLiveGame(db, 'alex', { revision: stored.revision, game: completed })).id, active.id);
   assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM games').get().count, 1);
+});
+
+test('a live draw preserves eliminations and is reflected in history, stats, rankings and records', async () => {
+  const { writeLiveGame, finishLiveGame } = await import('./live-game-service.mjs');
+  const { getGame, saveGame } = await import('./game-entry-service.mjs');
+  const { listGames } = await import('./games-service.mjs');
+  const { computePlayerStats } = await import('./stats-service.mjs');
+  const { computeRankings, computeCommanderStats } = await import('./rankings-service.mjs');
+  const { computeRecords } = await import('./records-service.mjs');
+  const db = database();
+  const active = {
+    id: 'draw-test', date: '2026-01-02', turnOrder: ['a', 'b', 'c', 'd'], events: [],
+    players: [
+      { id: 'a', name: 'Alex', commander: 'Atraxa', life: 15 },
+      { id: 'b', name: 'Blair', commander: 'Korvold', life: 30 },
+      { id: 'c', name: 'Casey', commander: 'Breya', life: 0, eliminatedAt: '2026-01-02T00:01:00Z', place: 3 },
+      { id: 'd', name: 'Dana', commander: 'Muldrotha', life: 0, eliminatedAt: '2026-01-02T00:00:00Z', place: 4 },
+    ],
+  };
+  const stored = await writeLiveGame(db, 'alex', { revision: null, game: active, undo: [] });
+  const rows = [
+    { player: 'Alex', commander: 'Atraxa', place: 1, kills: 0, turnKilled: null, killed: [] },
+    { player: 'Blair', commander: 'Korvold', place: 1, kills: 0, turnKilled: null, killed: [] },
+    { player: 'Casey', commander: 'Breya', place: 3, kills: 0, turnKilled: 5, killed: [] },
+    { player: 'Dana', commander: 'Muldrotha', place: 4, kills: 0, turnKilled: 3, killed: [] },
+  ];
+  const completed = {
+    id: active.id, date: active.date, result: 'draw', playerRows: rows,
+    finishOrder: rows.map((row) => row.player), liveSummary: { turnNumber: 8, durationMinutes: 45 },
+  };
+  const finish = (game) => finishLiveGame(db, 'alex', { revision: stored.revision, game });
+  assert.equal((await finish({ ...completed, result: undefined })).status, 400);
+  assert.equal((await finish({ ...completed, playerRows: rows.map((row) => row.player === 'Casey' ? { ...row, place: 1 } : row) })).status, 400);
+  assert.equal((await finish({ ...completed, finishOrder: ['Blair', 'Alex', 'Casey', 'Dana'] })).status, 400);
+  assert.equal((await finish(completed)).id, active.id);
+  const saved = await getGame(db, active.id);
+  const history = await listGames(db, new URLSearchParams());
+  assert.equal(history.games[0].result, 'draw');
+  assert.equal(history.games[0].winner, '');
+  const stats = computePlayerStats([saved]);
+  assert.deepEqual(stats.map((row) => [row.player, row.wins, row.draws]), [
+    ['Alex', 0, 1], ['Blair', 0, 1], ['Casey', 0, 0], ['Dana', 0, 0],
+  ]);
+  const rankings = computeRankings([saved]);
+  const alex = rankings.players.find((row) => row.name === 'Alex');
+  const blair = rankings.players.find((row) => row.name === 'Blair');
+  assert.deepEqual([alex.wins, alex.draws, alex.pointsPerGame, alex.avgPlace, alex.form[0]], [0, 1, 4, 1.5, 'D']);
+  assert.equal(alex.rating, blair.rating);
+  assert.equal(rankings.players.find((row) => row.name === 'Casey').form[0], 'L');
+  const commander = computeCommanderStats([saved]).commanders.find((row) => row.name === 'Atraxa');
+  assert.deepEqual([commander.wins, commander.draws, commander.pointsPerGame, commander.avgPlace], [0, 1, 4, 1.5]);
+  const records = computeRecords([saved], []);
+  assert.equal(records.find((row) => row.key === 'earliest-turn-win').value, '');
+  assert.equal(records.find((row) => row.key === 'longest-game').holder, '');
+  const edited = await saveGame(db, { date: saved.date, rows, winningTurn: 8, notes: 'Updated' }, { existingId: saved.id });
+  assert.equal(edited.id, saved.id);
+  assert.equal((await getGame(db, saved.id)).result, 'draw');
+  const decisiveRows = rows.map((row) => row.player === 'Blair' ? { ...row, place: 2, turnKilled: 7 } : row);
+  assert.equal((await saveGame(db, { date: saved.date, rows: decisiveRows, winningTurn: 8 }, { existingId: saved.id })).id, saved.id);
+  assert.equal((await getGame(db, saved.id)).result, undefined);
+  assert.equal((await listGames(db, new URLSearchParams())).games[0].winner, 'Alex');
+});
+
+test('a three-way draw splits all occupied placement points', async () => {
+  const { writeLiveGame, finishLiveGame } = await import('./live-game-service.mjs');
+  const { computeRankings } = await import('./rankings-service.mjs');
+  const db = database();
+  const active = {
+    id: 'three-draw', date: '2026-01-03', turnOrder: ['a', 'b', 'c'], events: [],
+    players: ['Alex', 'Blair', 'Casey'].map((name, index) => ({ id: String(index), name, commander: name, life: 40 })),
+  };
+  const saved = await writeLiveGame(db, 'alex', { revision: null, game: active, undo: [] });
+  const rows = active.players.map((player) => ({ player: player.name, commander: player.commander, place: 1, kills: 0, turnKilled: null, killed: [] }));
+  const game = { id: active.id, date: active.date, result: 'draw', playerRows: rows, finishOrder: rows.map((row) => row.player) };
+  assert.equal((await finishLiveGame(db, 'alex', { revision: saved.revision, game })).id, active.id);
+  const standings = computeRankings([game]).players;
+  for (const player of standings) {
+    assert.equal(player.draws, 1);
+    assert.equal(player.wins, 0);
+    assert.equal(player.pointsPerGame, 10 / 3);
+    assert.equal(player.avgPlace, 2);
+    assert.equal(player.rating, 1500);
+  }
 });
 
 test('live game completion rolls back on a history ID collision', async () => {
@@ -710,10 +899,11 @@ test('draft API requires login and only administrators may delete', async () => 
     SESSION_SECRET: 'test-secret-with-more-than-thirty-two-bytes',
     AUTH_PLAYERS_BASE64: Buffer.from(JSON.stringify([{ username: 'alex', displayName: 'Alex' }])).toString('base64url'),
     AUDIT_DB: db, GAMES_DB: db, ASSETS: { fetch: async () => new Response('asset') },
+    LOGIN_RATE_LIMITER: { limit: async () => ({ success: true }) },
   };
   const call = (path, init) => worker.fetch(new Request(`https://example.test${path}`, init), env);
   assert.equal((await call('/api/drafts')).status, 401);
-  const login = await call('/api/auth/login', { method: 'POST', headers: { Origin: 'https://example.test', 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'alex', password: 'commander-alex' }) });
+  const login = await call('/api/auth/login', { method: 'POST', headers: { Origin: 'https://example.test', 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.1' }, body: JSON.stringify({ username: 'alex', password: 'commander-alex' }) });
   const cookie = await finishLogin(call, login);
   const headers = { Cookie: cookie, Origin: 'https://example.test', 'Content-Type': 'application/json' };
   const body = JSON.stringify({ date: '2026-01-02', player: 'Alex', setCode: 'abc', setName: 'Example', wins: 2, losses: 1, ties: 0, placement: 3, colors: [] });

@@ -88,6 +88,7 @@ export async function finishLiveGame(db, username, input) {
   const game = buildGameRecord(input.game);
   const rows = input.game.playerRows;
   const players = active?.players;
+  const isDraw = input.game.result === 'draw';
   const validRows = Array.isArray(rows) && Array.isArray(players) && rows.length === players.length
     && rows.every((row) => row && typeof row.player === 'string' && typeof row.commander === 'string'
       && players.some((player) => player.name === row.player && player.commander === row.commander)
@@ -97,9 +98,20 @@ export async function finishLiveGame(db, username, input) {
       && Array.isArray(row.killed));
   if (!game || !active || game.id !== active.id || game.date !== active.date || !validRows
     || new Set(rows.map((row) => row.player)).size !== rows.length
-    || new Set(rows.map((row) => row.place)).size !== rows.length
     || !Array.isArray(input.game.finishOrder) || input.game.finishOrder.length !== rows.length
-    || input.game.finishOrder.some((name, index) => rows.find((row) => row.place === index + 1)?.player !== name)) {
+    || (input.game.result !== undefined && input.game.result !== 'draw')
+    || (isDraw
+      ? (() => {
+        const alive = players.filter((player) => !player.eliminatedAt);
+        const sorted = rows.slice().sort((a, b) => a.place - b.place);
+        return alive.length < 2
+          || sorted.some((row, index) => row.place !== (index < alive.length ? 1 : index + 1))
+          || alive.some((player) => !rows.some((row) => row.player === player.name && row.place === 1 && row.turnKilled === null))
+          || players.some((player) => player.eliminatedAt && !rows.some((row) => row.player === player.name && row.place === player.place))
+          || input.game.finishOrder.some((name, index) => sorted[index].player !== name);
+      })()
+      : new Set(rows.map((row) => row.place)).size !== rows.length
+        || input.game.finishOrder.some((name, index) => rows.find((row) => row.place === index + 1)?.player !== name))) {
     return { error: 'Invalid completed game.', status: 400 };
   }
   const revision = crypto.randomUUID();

@@ -2,11 +2,26 @@
   "name": "commander-identity-local",
   "main": "auth-worker.mjs",
   "compatibility_date": "2026-08-27",
+  "vars": {
+    "LOCAL_RATE_LIMIT_KEY": "local-preview"
+  },
   "assets": {
     "directory": ".auth-public",
     "binding": "ASSETS",
     "run_worker_first": true
   },
+  "ratelimits": [
+    {
+      "name": "LOGIN_RATE_LIMITER",
+      "namespace_id": "2187330471",
+      "simple": { "limit": 10, "period": 60 }
+    },
+    {
+      "name": "RESET_RATE_LIMITER",
+      "namespace_id": "2187330472",
+      "simple": { "limit": 3, "period": 60 }
+    }
+  ],
   "d1_databases": [
     {
       "binding": "AUDIT_DB",

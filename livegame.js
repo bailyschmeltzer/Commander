@@ -20,6 +20,7 @@ const liveActionsToggleButton = document.getElementById('live-actions-toggle');
 const liveBackButton = document.getElementById('live-back');
 const liveUndoButton = document.getElementById('live-undo');
 const liveSwapLifeButton = document.getElementById('live-swap-life');
+const liveTieGameButton = document.getElementById('live-tie-game');
 const liveFinishGameButton = document.getElementById('live-finish-game');
 const liveAbandonGameButton = document.getElementById('live-abandon-game');
 const liveTurnTracker = document.getElementById('live-turn-tracker');
@@ -92,11 +93,12 @@ function updateLiveAvailability() {
   if (activeGameState) liveImportLegacy.hidden = true;
   livePlayerGrid.inert = unavailable;
   liveTurnTracker.inert = unavailable;
-  [liveUndoButton, liveSwapLifeButton, liveFinishGameButton, liveAbandonGameButton].forEach((button) => {
+  [liveUndoButton, liveSwapLifeButton, liveTieGameButton, liveFinishGameButton, liveAbandonGameButton].forEach((button) => {
     if (button && unavailable) button.disabled = true;
     else if (button && button !== liveUndoButton) button.disabled = false;
   });
   if (!unavailable && liveUndoButton) liveUndoButton.disabled = !activeGameUndoState.length;
+  if (!unavailable && liveTieGameButton) liveTieGameButton.disabled = !activeGameState || getActiveAlivePlayers(activeGameState).length < 2;
 }
 
 async function liveRequest(path, method = 'GET', body) {
@@ -1813,7 +1815,7 @@ function buildCompletedLiveGameNotes(autoNotes = '', finalComments = '') {
   return `${trimmedAutoNotes} · ${trimmedFinalComments}`;
 }
 
-async function completeActiveGame() {
+async function completeActiveGame(isDraw = false) {
   if (!activeGameState || liveGameCompletionInFlight || !liveReady || liveBlocked) {
     return;
   }
@@ -1841,7 +1843,11 @@ async function completeActiveGame() {
     }
 
     const alivePlayers = getActiveAlivePlayers(gameToSave);
-    if (alivePlayers.length > 1 && !await promptLiveConfirm('More than one player is still alive. Finish and score remaining players by life total?', {
+    if (isDraw && (alivePlayers.length < 2 || !await promptLiveConfirm(`End the game in a draw between ${alivePlayers.map((player) => player.name).join(', ')}?`, {
+      title: 'Tie game?',
+      confirmLabel: 'Tie game',
+    }))) return;
+    if (!isDraw && alivePlayers.length > 1 && !await promptLiveConfirm('More than one player is still alive. Finish and score remaining players by life total?', {
       title: 'Finish active game?',
       confirmLabel: 'Finish game',
     })) {
@@ -1868,6 +1874,10 @@ async function completeActiveGame() {
 
     let nextPlace = completedPlayers.length;
     completedPlayers.forEach((player) => {
+      if (isDraw && !player.eliminatedAt) {
+        player.place = 1;
+        return;
+      }
       if (player.place) {
         nextPlace = Math.min(nextPlace, player.place - 1);
         return;
@@ -1889,7 +1899,7 @@ async function completeActiveGame() {
     })).map((row) => enrichSavedGamePlayerRow(row));
     const finishOrder = finalPlayers.map((player) => player.name);
 
-    const autoNotes = buildActiveGameSummary({ ...gameToSave, players: finalPlayers });
+    const autoNotes = `${isDraw ? 'Game ended in a draw · ' : ''}${buildActiveGameSummary({ ...gameToSave, players: finalPlayers })}`;
     const finalComments = await promptLiveText('Any final comments for this game? These will be saved with the game notes.', {
       title: 'Final comments',
       confirmLabel: 'Save game',
@@ -1897,6 +1907,7 @@ async function completeActiveGame() {
       placeholder: 'Optional notes',
       multiline: true,
     });
+    if (isDraw && finalComments === null) return;
     if (session !== liveSession) return;
     if (!await flushLiveSave()) {
       await promptLiveAlert('The live game has not been saved. Retry saving before finishing.', 'Unable to finish game');
@@ -1906,6 +1917,7 @@ async function completeActiveGame() {
     const completedGame = buildCompactSavedGameEntry({
       id: gameToSave.id,
       date: gameToSave.date,
+      ...(isDraw ? { result: 'draw' } : {}),
       playerRows,
       finishOrder,
       notes: buildCompletedLiveGameNotes(autoNotes, finalComments || ''),
@@ -2257,6 +2269,11 @@ async function abandonActiveGame() {
   liveFinishGameButton?.addEventListener('click', () => {
     closeLiveActionsMenu();
     completeActiveGame();
+  });
+
+  liveTieGameButton?.addEventListener('click', () => {
+    closeLiveActionsMenu();
+    completeActiveGame(true);
   });
 
   liveAbandonGameButton?.addEventListener('click', () => {

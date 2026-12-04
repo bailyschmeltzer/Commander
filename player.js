@@ -1,6 +1,6 @@
 (function () {
   const tableBody = document.getElementById('player-stats-body');
-  const COLUMNS = 12;
+  const COLUMNS = 13;
   let user;
   let players = null;
   let requestId = 0;
@@ -28,6 +28,7 @@
     switch (column) {
       case 'player': return row.player;
       case 'wins': return row.wins;
+      case 'draws': return row.draws;
       case 'winRate': return row.winRate;
       case 'firstBlood': return row.firstBloods;
       case 'favoriteCommander': return row.favoriteCommander;
@@ -60,6 +61,7 @@
           <td>${historyLink(row.player, { player: row.player })}</td>
           <td>${row.games}</td>
           <td>${row.wins}</td>
+          <td>${row.draws}</td>
           <td>${percent(row.winRate)}</td>
           <td>${row.firstBloods}</td>
           <td>${historyLink(row.favoriteCommander, { commander: row.favoriteCommander })}</td>

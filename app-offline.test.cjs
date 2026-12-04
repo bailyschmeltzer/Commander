@@ -52,6 +52,26 @@ test('legacy deck links remain visible without built decks and reject unsafe URL
   assert.match(links.innerHTML, /example\.test\/deck/);
 });
 
+test('history requests all players without filtering on the URL sentinel', () => {
+  const history = fs.readFileSync(`${__dirname}\\history.js`, 'utf8');
+  const functions = ['buildParams', 'syncQuery'].map((name) => {
+    const match = history.match(new RegExp(`^  function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?^  \\}`, 'm'));
+    assert.ok(match, `Missing function: ${name}`);
+    return match[0];
+  });
+  let url = '';
+  const context = vm.createContext({
+    URLSearchParams, PAGE_SIZE: 20,
+    state: { player: '', sort: 'date', descending: true },
+    getCurrentFilters: () => ({ player: '' }),
+    window: { location: { pathname: '/history', search: '' }, history: { replaceState: (state, title, next) => { url = next; } } },
+  });
+  vm.runInContext(functions.join('\n'), context);
+  assert.equal(context.buildParams(0).has('player'), false);
+  context.syncQuery();
+  assert.equal(url, '/history?player=all');
+});
+
 function loadFunctions(names, globals = {}) {
   const declarations = names.map((name) => {
     const match = source.match(new RegExp(`^(?:async )?function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?^\\}`, 'm'));
@@ -361,6 +381,240 @@ test('playtest reports card service failures without discarding the session', as
   await context.hydrateLoadedDeckCardFaces('deck', [card]);
   assert.match(deckStatusEl.textContent, /Card lookup unavailable.*session remains playable/i);
   assert.equal(state.zones.library[0], card);
+});
+
+test('deck health estimates include both commanders and card faces, but exclude tokens and maybeboard', () => {
+    const builder = fs.readFileSync(`${__dirname}\\deckbuilder.js`, 'utf8');
+    const declarations = ['isDeckHealthLand', 'getDeckBuilderHealth', 'getDeckRecommendationIdentity', 'getAvailableDeckRecommendations'].map((name) => {
+      const match = builder.match(new RegExp(`^  function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?^  \\}`, 'm'));
+      assert.ok(match, `Missing function: ${name}`);
+      return match[0];
+    });
+    const context = vm.createContext({
+      getCardOracleTexts: (card) => [card.oracleText || '', ...(card.cardFaces || []).map((face) => face.oracleText || '')],
+      getDeckCardManaValue: (card) => card.manaValue,
+      getIdentityKey: (name) => String(name || '').toLowerCase(),
+    });
+    vm.runInContext(declarations.join('\n'), context);
+    const deck = {
+      commander: { name: 'First', typeLine: 'Legendary Creature', manaValue: 4, colorIdentity: ['W'], oracleText: 'Draw a card.' },
+      secondCommander: { name: 'Partner', typeLine: 'Legendary Creature', manaValue: 2, colorIdentity: ['U'], oracleText: 'Destroy target creature.' },
+      cards: [
+        { name: 'Land', typeLine: 'Artifact Land', manaValue: 0 },
+        { name: 'Rock', typeLine: 'Artifact', manaValue: 2, oracleText: '{T}: Add {C}.' },
+        { name: 'Faces', typeLine: 'Creature // Creature', manaValue: 3, cardFaces: [{ typeLine: 'Creature', oracleText: '' }, { oracleText: 'Draw two cards.' }] },
+        { name: 'Token', isToken: true, oracleText: 'Draw a card.' },
+      ],
+      maybeboard: [{ name: 'Maybe', oracleText: 'Draw a card.' }],
+      tokens: [{ name: 'Token', oracleText: 'Draw a card.' }],
+    };
+    const health = context.getDeckBuilderHealth(deck);
+    assert.equal(health.lands, 1);
+    assert.equal(health.ramp, 1);
+    assert.equal(health.draw, 2);
+    assert.equal(health.removal, 1);
+    assert.equal(health.curve, 2.75);
+    assert.equal(context.getDeckRecommendationIdentity(deck), 'wu');
+    assert.equal(context.getDeckRecommendationIdentity({ commander: { colorIdentity: [] } }), 'c');
+    const cards = context.getAvailableDeckRecommendations(deck, { identity: 'wu', cards: [
+      { name: 'First', isCommanderLegal: true, colorIdentity: [] }, { name: 'Maybe', isCommanderLegal: true, colorIdentity: [] },
+      { name: 'New', oracleId: 'new-id', isCommanderLegal: true, colorIdentity: ['U'] }, { name: 'New', isCommanderLegal: true, colorIdentity: [] },
+      { name: 'Off-color', isCommanderLegal: true, colorIdentity: ['G'] },
+      { name: 'Unknown color', isCommanderLegal: true },
+      { name: 'Banned', isCommanderLegal: false, colorIdentity: [] }, { name: 'Token', isCommanderLegal: true, isToken: true, colorIdentity: [] },
+    ] });
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].name, 'New');
+    const priced = context.getAvailableDeckRecommendations({}, { identity: 'wu', maxPrice: '5.00', cards: [
+      { name: 'Boundary', isCommanderLegal: true, colorIdentity: [], priceUsd: '5.00' },
+      { name: 'Over', isCommanderLegal: true, colorIdentity: [], priceUsd: '5.01' },
+      { name: 'Missing', isCommanderLegal: true, colorIdentity: [], priceUsd: null },
+      { name: 'Off-color', isCommanderLegal: true, colorIdentity: ['R'], priceUsd: '1.00' },
+    ] });
+    assert.deepEqual(Array.from(priced, (card) => card.name), ['Boundary']);
+});
+
+test('deck health targets compare actual values and recommendation adds respect ownership', async () => {
+  const builder = fs.readFileSync(`${__dirname}\\deckbuilder.js`, 'utf8');
+  const declarations = ['renderDeckBuilderRecommendations', 'addCardToMaybeboard'].map((name) => {
+    const match = builder.match(new RegExp(`^  (?:async )?function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?^  \\}`, 'm'));
+    assert.ok(match, `Missing function: ${name}`);
+    return match[0];
+  });
+  const elements = {};
+  for (const [category, target] of Object.entries({ lands: '36', ramp: '10', draw: '10', removal: '8', curve: '3.5' })) {
+    elements[`deck-target-${category}`] = { value: target, validity: { valid: true } };
+    elements[`deck-health-${category}`] = { textContent: '' };
+  }
+  const status = {};
+  let saved = null;
+  const context = vm.createContext({
+    document: { getElementById: (id) => elements[id] },
+    deckBuilderHealth: { querySelectorAll: () => [] },
+    deckBuilderRecommendationStatus: status,
+    deckBuilderRecommendationResults: {},
+    deckBuilderRecommendationMore: {},
+    deckBuilderRecommendationState: null,
+    deckBuilderUser: { username: 'owner' },
+    getDeckBuilderHealth: () => ({ lands: 36, ramp: 9, draw: 10, removal: 8, curve: 3.501 }),
+    canCurrentUserEditDeck: (deck) => deck.ownerUserId === 'owner',
+    getDeckReadOnlyMessage: () => 'Read-only',
+    setDeckBuilderSaveStatus: (message) => { status.message = message; },
+    getIdentityKey: (name) => name.toLowerCase(),
+    persistDeckBuilderRecord: (deck) => { saved = deck; },
+  });
+  vm.runInContext(declarations.join('\n'), context);
+  const deck = { ownerUserId: 'owner', commander: { name: 'Commander' }, maybeboard: [] };
+  context.renderDeckBuilderRecommendations(deck);
+  assert.match(elements['deck-health-lands'].textContent, /on target/);
+  assert.match(elements['deck-health-ramp'].textContent, /below target/);
+  assert.match(elements['deck-health-curve'].textContent, /above target/);
+  elements['deck-target-ramp'].value = '9';
+  context.renderDeckBuilderRecommendations(deck);
+  assert.match(elements['deck-health-ramp'].textContent, /on target/);
+  elements['deck-target-ramp'].value = '';
+  context.renderDeckBuilderRecommendations(deck);
+  assert.match(elements['deck-health-ramp'].textContent, /valid target/);
+  assert.equal(await context.addCardToMaybeboard({ ...deck, ownerUserId: 'other' }, { name: 'New' }), false);
+  assert.equal(status.message, 'Read-only');
+  assert.equal(saved, null);
+  assert.equal(await context.addCardToMaybeboard(deck, { name: 'New' }), true);
+  assert.equal(saved.maybeboard[0].name, 'New');
+  assert.equal(await context.addCardToMaybeboard(saved, { name: 'New' }), false);
+});
+
+test('recommendation search verifies both selected commanders and ignores stale responses', async () => {
+  const builder = fs.readFileSync(`${__dirname}\\deckbuilder.js`, 'utf8');
+  const declarations = ['getDeckRecommendationIdentity', 'loadDeckBuilderRecommendations'].map((name) => {
+    const match = builder.match(new RegExp(`^  (?:async )?function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?^  \\}`, 'm'));
+    assert.ok(match, `Missing function: ${name}`);
+    return match[0];
+  });
+  const deck = {
+    id: 'deck', commander: { name: 'First', colorIdentity: [] },
+    secondCommander: { name: 'Partner', colorIdentity: [] },
+  };
+  const searched = [];
+  let release;
+  const inputs = [
+    { dataset: { filter: 'maxPrice' }, value: '' },
+    { dataset: { filter: 'cardType' }, value: '' },
+    { dataset: { filter: 'minManaValue' }, value: '' },
+    { dataset: { filter: 'maxManaValue' }, value: '' },
+    { dataset: { filter: 'rarity' }, value: '' },
+    { dataset: { filter: 'excludeGameChangers' }, type: 'checkbox', checked: false },
+    { dataset: { filter: 'sort' }, value: 'edhrec' },
+  ];
+  const context = vm.createContext({
+    URLSearchParams, activeDeckBuilderRecord: deck, deckBuilderUser: { username: 'owner' },
+    deckBuilderRecommendationState: null, deckBuilderRecommendationRequestId: 0,
+    deckBuilderRecommendationFilters: { querySelectorAll: () => inputs },
+    ensureActiveDeckBuilderRecord: () => deck,
+    getDeckRecommendationKey: (value) => value?.id,
+    renderDeckBuilderRecommendations: () => {},
+    fetchDeckCardByName: async (name) => ({ name, isCommanderLegal: true, colorIdentity: name === 'First' ? ['W'] : ['U'] }),
+    deckBuilderCardRequest: async (url) => { searched.push(url); return { cards: [], hasMore: false }; },
+  });
+  vm.runInContext(declarations.join('\n'), context);
+  await context.loadDeckBuilderRecommendations('ramp');
+  assert.equal(new URLSearchParams(searched[0].split('?')[1]).get('identity'), 'wu');
+  context.fetchDeckCardByName = async () => null;
+  await context.loadDeckBuilderRecommendations('draw');
+  assert.equal(searched.length, 1);
+  assert.match(context.deckBuilderRecommendationState.error, /Unable to verify First/);
+  context.fetchDeckCardByName = () => new Promise((resolve) => { release = resolve; });
+  const pending = context.loadDeckBuilderRecommendations('draw');
+  context.activeDeckBuilderRecord = { id: 'different-deck' };
+  release({ name: 'First', isCommanderLegal: true, colorIdentity: ['W'] });
+  await pending;
+  assert.equal(searched.length, 1);
+  context.activeDeckBuilderRecord = deck;
+  context.fetchDeckCardByName = async (name) => ({ name, isCommanderLegal: true, colorIdentity: [] });
+  inputs[0].value = '5.00';
+  inputs[1].value = 'creature';
+  inputs[2].value = '1';
+  inputs[3].value = '3';
+  inputs[4].value = 'rare';
+  inputs[5].checked = true;
+  inputs[6].value = 'usd';
+  context.deckBuilderCardRequest = async (url) => { searched.push(url); return { cards: [], hasMore: true }; };
+  await context.loadDeckBuilderRecommendations('draw');
+  await context.loadDeckBuilderRecommendations('draw', true);
+  assert.equal(new URLSearchParams(searched[1].split('?')[1]).get('maxPrice'), '5.00');
+  assert.equal(new URLSearchParams(searched[2].split('?')[1]).get('maxPrice'), '5.00');
+  assert.equal(new URLSearchParams(searched[2].split('?')[1]).get('page'), '2');
+  const pageFilters = new URLSearchParams(searched[2].split('?')[1]);
+  for (const [key, value] of Object.entries({ cardType: 'creature', minManaValue: '1', maxManaValue: '3', rarity: 'rare', excludeGameChangers: '1', sort: 'usd' })) {
+    assert.equal(pageFilters.get(key), value);
+  }
+  inputs[0].value = '1.001';
+  await context.loadDeckBuilderRecommendations('draw');
+  assert.match(context.deckBuilderRecommendationState.error, /valid maximum USD price/);
+  assert.equal(searched.length, 3);
+  inputs[0].value = '';
+  inputs[2].value = '4';
+  await context.loadDeckBuilderRecommendations('draw');
+  assert.match(context.deckBuilderRecommendationState.error, /minimum cannot exceed the maximum/);
+  assert.equal(searched.length, 3);
+});
+
+test('changing recommendation filters clears results and rejects an in-flight response', async () => {
+  const builder = fs.readFileSync(`${__dirname}\\deckbuilder.js`, 'utf8');
+  const load = builder.match(/^  async function loadDeckBuilderRecommendations\([^\n]*\) \{[\s\S]*?^  \}/m);
+  const listener = builder.match(/^  deckBuilderRecommendationFilters\?\.addEventListener\('input', \(\) => \{[\s\S]*?^  \}\);/m);
+  assert.ok(load);
+  assert.ok(listener);
+  const deck = { id: 'deck', commander: { name: 'Commander' } };
+  let onInput;
+  let release;
+  const context = vm.createContext({
+    URLSearchParams, activeDeckBuilderRecord: deck, deckBuilderUser: { username: 'owner' },
+    deckBuilderRecommendationState: null, deckBuilderRecommendationRequestId: 0,
+    deckBuilderRecommendationFilters: {
+      querySelectorAll: () => [{ dataset: { filter: 'maxPrice' }, value: '5.00' }],
+      addEventListener: (_event, callback) => { onInput = callback; },
+    },
+    ensureActiveDeckBuilderRecord: () => deck, getDeckRecommendationKey: (value) => value?.id,
+    getDeckRecommendationIdentity: () => 'c', renderDeckBuilderRecommendations: () => {},
+    fetchDeckCardByName: async () => ({ isCommanderLegal: true, colorIdentity: [] }),
+    deckBuilderCardRequest: () => new Promise((resolve) => { release = resolve; }),
+  });
+  vm.runInContext(`${load[0]}\n${listener[0]}`, context);
+  const pending = context.loadDeckBuilderRecommendations('draw');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(release);
+  onInput();
+  release({ cards: [{ name: 'Stale' }], hasMore: false });
+  await pending;
+  assert.equal(context.deckBuilderRecommendationState, null);
+});
+
+test('suggestion cards render artwork and escaped rules for both faces without deck actions', () => {
+  const builder = fs.readFileSync(`${__dirname}\\deckbuilder.js`, 'utf8');
+  const match = builder.match(/^  function renderDeckCardRow\([^\n]*\) \{[\s\S]*?^  \}/m);
+  assert.ok(match);
+  const escape = (value) => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+  const context = vm.createContext({
+    escapeHtml: escape, cardImageUrl: (url) => `/proxy?url=${url}`, getDeckCardRulesText: () => '',
+    getDeckCardStatLine: () => '', formatCommanderBuilderRichText: escape,
+  });
+  vm.runInContext(match[0], context);
+  const html = context.renderDeckCardRow({
+    name: 'Front // Back', typeLine: 'Creature // Land', isCommanderLegal: true,
+    cardFaces: [
+      { name: 'Front', typeLine: 'Creature', imageUri: 'front', oracleText: 'Draw <one>.' },
+      { name: 'Back', typeLine: 'Land', imageUri: 'back', oracleText: 'Add {U}.' },
+    ],
+  }, { isSelected: true, readOnly: true, recommendationIndex: 0, recommendationReason: 'Draw' });
+  assert.match(html, /\/proxy\?url=front/);
+  assert.match(html, /\/proxy\?url=back/);
+  assert.match(html, /Draw &lt;one>/);
+  assert.match(html, /Add \{U\}/);
+  assert.match(html, /data-recommendation-add="0" disabled/);
+  assert.match(html, /Nonfoil price unavailable/);
+  assert.doesNotMatch(html, /data-card-id=|data-change-art-id=/);
+  const priced = context.renderDeckCardRow({ name: 'Priced', priceUsd: '5.00' }, { recommendationIndex: 0 });
+  assert.match(priced, /Nonfoil: \$5\.00 USD/);
 });
 
 test('product menus show readable names and expose the full list on mobile', () => {

@@ -168,6 +168,44 @@
             <div id="deck-builder-mana-curve" class="deck-builder-mana-curve"></div>
           </div>
         </section>
+
+        <section class="card deck-builder-recommendations-card" aria-labelledby="deck-builder-recommendations-title">
+          <h2 id="deck-builder-recommendations-title">Deck Health &amp; Recommendations</h2>
+          <p>Targets are adjustable guides until you reload this page, not deck-building rules. Role counts and mana values are estimates and may miss or misclassify cards. They include commanders, but not tokens or the maybeboard.</p>
+          <div class="deck-builder-health" id="deck-builder-health">
+            <div class="deck-builder-health-row"><label for="deck-target-lands">Lands</label><span id="deck-health-lands"></span><label>Target <input id="deck-target-lands" type="number" min="0" max="100" step="1" value="36" /></label><button type="button" class="secondary-button" data-recommendation-category="lands">Find lands</button></div>
+            <div class="deck-builder-health-row"><label for="deck-target-ramp">Ramp (estimated)</label><span id="deck-health-ramp"></span><label>Target <input id="deck-target-ramp" type="number" min="0" max="100" step="1" value="10" /></label><button type="button" class="secondary-button" data-recommendation-category="ramp">Find ramp</button></div>
+            <div class="deck-builder-health-row"><label for="deck-target-draw">Card draw (estimated)</label><span id="deck-health-draw"></span><label>Target <input id="deck-target-draw" type="number" min="0" max="100" step="1" value="10" /></label><button type="button" class="secondary-button" data-recommendation-category="draw">Find draw</button></div>
+            <div class="deck-builder-health-row"><label for="deck-target-removal">Removal (estimated)</label><span id="deck-health-removal"></span><label>Target <input id="deck-target-removal" type="number" min="0" max="100" step="1" value="8" /></label><button type="button" class="secondary-button" data-recommendation-category="removal">Find removal</button></div>
+            <div class="deck-builder-health-row"><label for="deck-target-curve">Average nonland mana value (estimated)</label><span id="deck-health-curve"></span><label>Maximum <input id="deck-target-curve" type="number" min="0" max="20" step="0.1" value="3.5" /></label><button type="button" class="secondary-button" data-recommendation-category="curve">Find low-cost cards</button></div>
+          </div>
+          <p class="status-muted">Scryfall verifies your selected commanders' combined color identity. Suggestions are Commander-legal paper cards within those colors. Searches use broad card-text matches; review each card for your deck's other restrictions.</p>
+          <div class="deck-builder-recommendation-filters" id="deck-builder-recommendation-filters">
+            <label>Maximum price per card (USD)
+              <input data-filter="maxPrice" type="text" inputmode="decimal" autocomplete="off" placeholder="No maximum" aria-describedby="deck-builder-price-help" />
+            </label>
+            <label>Card type
+              <select data-filter="cardType"><option value="">Any type</option><option value="artifact">Artifact</option><option value="battle">Battle</option><option value="creature">Creature</option><option value="enchantment">Enchantment</option><option value="instant">Instant</option><option value="land">Land</option><option value="planeswalker">Planeswalker</option><option value="sorcery">Sorcery</option></select>
+            </label>
+            <label>Minimum mana value
+              <input data-filter="minManaValue" type="text" inputmode="decimal" autocomplete="off" placeholder="No minimum" />
+            </label>
+            <label>Maximum mana value
+              <input data-filter="maxManaValue" type="text" inputmode="decimal" autocomplete="off" placeholder="No maximum" />
+            </label>
+            <label>Rarity
+              <select data-filter="rarity"><option value="">Any rarity</option><option value="common">Common</option><option value="uncommon">Uncommon</option><option value="rare">Rare</option><option value="mythic">Mythic</option><option value="special">Special</option><option value="bonus">Bonus</option></select>
+            </label>
+            <label>Sort by
+              <select data-filter="sort"><option value="edhrec">EDHREC rank</option><option value="usd">Price: low to high</option></select>
+            </label>
+            <label class="deck-builder-exclude-gamechangers"><input data-filter="excludeGameChangers" type="checkbox" /> Exclude Game Changers</label>
+          </div>
+          <p id="deck-builder-price-help" class="status-muted">Prices are Scryfall estimates for the nonfoil printing shown and may change. A price maximum or price sorting excludes suggestions without a nonfoil price. Type can match either face; rarity applies to the shown printing, and mana value follows Scryfall's rules. Change filters, then choose a category to search again.</p>
+          <p id="deck-builder-recommendation-status" role="status" aria-live="polite">Choose a category to search Scryfall.</p>
+          <div id="deck-builder-recommendation-results"></div>
+          <button type="button" id="deck-builder-recommendation-more" class="secondary-button" hidden>Show more</button>
+        </section>
       </main>
 
       <!-- Shared modal used by builder prompts. -->

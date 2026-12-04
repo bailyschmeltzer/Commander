@@ -115,9 +115,18 @@ To run the isolated login locally:
 The seed and generated public assets are ignored by Git. The separate
 `wrangler.auth.jsonc` has no production storage bindings and is not deployed
 by these steps. Deployment requires separate configuration and secrets; do not
-use the old production storage. This prototype has no login or password-reset
-request rate limiting and
-must be tested before any public deployment. Older PBKDF2 player credentials
+use the old production storage. Login and password-reset requests are limited
+per client IP to 10 and 3 requests per 60 seconds respectively. All attempts
+count, including successful ones; people on a shared network share an allowance.
+Cloudflare's limits are approximate and apply separately at each location, not
+globally. Rate-limited requests do not create audit records. Missing bindings,
+client IPs, or rate-limiter errors cause authentication to fail closed. Local
+preview uses a shared fallback key because Wrangler does not provide a client
+IP; that fallback is not configured in production. Cloudflare has an open
+report of deployed rate-limit bindings allowing requests beyond their threshold;
+local tests and a dry-run do not establish that production enforcement works.
+Verify enforcement on an isolated deployed Worker before relying on it.
+The application must be tested before any public deployment. Older PBKDF2 player credentials
 are converted to fast verifiers on successful login without changing their
 passwords or sessions, but their 600,000-iteration verification does not work
 on the tested Cloudflare runtime. Convert them locally before transferring them,
@@ -136,17 +145,16 @@ is upgraded.
 
 `wrangler.production.jsonc` binds both database interfaces to the populated
 `commander-production` D1 database and lists the required secret names without
-containing their values. It intentionally specifies no Worker name or route and
-disables the workers.dev route. Choose the production Worker and traffic route
-explicitly during cutover; do not deploy this configuration to the existing
-`commander` Worker as a staging test. Required-secret declarations alone do not
-configure the secrets.
+containing their values. It targets the existing `commander` Worker and keeps
+its workers.dev address enabled. Deploying this configuration will replace
+the live app; never use it for staging. Required-secret declarations alone do
+not configure the secrets.
 
 Build assets with `npm run auth:build`, then check the configuration without a
 deployment:
 
 ```
-npx wrangler deploy --config wrangler.production.jsonc --name commander-rebuild-check --dry-run
+npx wrangler deploy --config wrangler.production.jsonc --dry-run
 ```
 
 This does not test production bindings or

@@ -66,10 +66,12 @@
         <section class="card">
           <h2>Pod Rankings</h2>
           <p class="rankings-helper-text">Standings use a multiplayer ELO-style rating based on where each player finished against the rest of the table. Volume helps confidence, but strong results matter more than simply playing more often.</p>
+          <p class="rankings-helper-text">Draws split placement points, count as games rather than wins, and break win streaks.</p>
           <div id="rankings-summary" class="stats-panel rankings-summary"></div>
           <div class="player-table-wrapper">
             <table class="player-table rankings-table rankings-main-table" data-sort-table="rankingsMain">
               <colgroup>
+                <col style="width: 4%;" />
                 <col style="width: 4%;" />
                 <col style="width: 15%;" />
                 <col style="width: 8%;" />
@@ -92,6 +94,7 @@
                   <th class="sortable-header" data-column="perfGame" tabindex="0" aria-sort="none">Perf/Game <span class="sort-indicator"></span></th>
                   <th class="rankings-games-column sortable-header" data-column="games" tabindex="0" aria-sort="none">Games <span class="sort-indicator"></span></th>
                   <th class="sortable-header" data-column="wins" tabindex="0" aria-sort="none">Wins <span class="sort-indicator"></span></th>
+                  <th class="sortable-header" data-column="draws" tabindex="0" aria-sort="none">Draws <span class="sort-indicator"></span></th>
                   <th class="sortable-header" data-column="currentStreak" tabindex="0" aria-sort="none">Current Streak <span class="sort-indicator"></span></th>
                   <th class="sortable-header" data-column="longestStreak" tabindex="0" aria-sort="none">Longest Streak <span class="sort-indicator"></span></th>
                   <th class="sortable-header" data-column="kills" tabindex="0" aria-sort="none">Kills <span class="sort-indicator"></span></th>

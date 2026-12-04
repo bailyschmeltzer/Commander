@@ -51,7 +51,7 @@ function gameCandidates(raw) {
   if (!game) return found;
   const summary = raw.liveSummary && typeof raw.liveSummary === 'object' ? raw.liveSummary : {};
   const stats = summary.recordStats && typeof summary.recordStats === 'object' ? summary.recordStats : {};
-  const winningRow = game.rows.find((row) => row.place === 1) || game.rows[0] || null;
+  const winningRow = game.view.result === 'draw' ? null : game.rows.find((row) => row.place === 1) || game.rows[0] || null;
   const add = (key, entry) => {
     if (entry) found.set(key, better(found.get(key) || null, entry, RECORD_DEFINITIONS.find((item) => item.key === key)));
   };

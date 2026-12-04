@@ -74,7 +74,6 @@
   function buildParams(offset) {
     const params = new URLSearchParams();
     Object.entries(getCurrentFilters()).forEach(([key, value]) => { if (value) params.set(key, value); });
-    if (!state.player) params.set('player', 'all');
     params.set('sort', state.sort);
     params.set('order', state.descending ? 'desc' : 'asc');
     if (offset) params.set('offset', String(offset));
@@ -84,6 +83,7 @@
 
   function syncQuery() {
     const params = buildParams(0);
+    if (!state.player) params.set('player', 'all');
     params.delete('limit');
     const isDefaultSort = state.sort === 'date' && state.descending;
     if (isDefaultSort) { params.delete('sort'); params.delete('order'); }
@@ -172,7 +172,7 @@
       <div class="row history-item-meta">
         <h3>${date}</h3>
         <div class="history-item-facts" aria-label="Game summary">
-          <span class="history-item-fact">Winner: ${esc(game.winner || '—')}</span>
+          <span class="history-item-fact">${game.result === 'draw' ? 'Result: Draw' : `Winner: ${esc(game.winner || '—')}`}</span>
           <span class="history-item-fact">${rows.length} players</span>
           <span class="history-item-fact">${game.totalKills || 0} kills</span>
           ${game.endingTurn ? `<span class="history-item-fact">Ended on turn ${game.endingTurn}</span>` : ''}
@@ -264,7 +264,7 @@
   async function deleteGame(button) {
     const game = games.find((entry) => entry.id === button.dataset.gameId);
     if (!game) return;
-    const confirmed = await promptLiveConfirm(`Delete the ${game.date} game won by ${game.winner || 'unknown'}? This cannot be undone.`, {
+    const confirmed = await promptLiveConfirm(`Delete the ${game.date} ${game.result === 'draw' ? 'drawn game' : `game won by ${game.winner || 'unknown'}`}? This cannot be undone.`, {
       title: 'Delete game?', confirmLabel: 'Delete game',
     });
     if (!confirmed) return;

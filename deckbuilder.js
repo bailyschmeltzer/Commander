@@ -212,6 +212,11 @@
   const deckBuilderSaveStatus = document.getElementById('deck-builder-save-status');
   const deckBuilderValidation = document.getElementById('deck-builder-validation');
   const deckBuilderManaCurve = document.getElementById('deck-builder-mana-curve');
+  const deckBuilderHealth = document.getElementById('deck-builder-health');
+  const deckBuilderRecommendationFilters = document.getElementById('deck-builder-recommendation-filters');
+  const deckBuilderRecommendationStatus = document.getElementById('deck-builder-recommendation-status');
+  const deckBuilderRecommendationResults = document.getElementById('deck-builder-recommendation-results');
+  const deckBuilderRecommendationMore = document.getElementById('deck-builder-recommendation-more');
   const deckBuilderSearchInput = document.getElementById('deck-builder-search');
   const deckBuilderSearchResults = document.getElementById('deck-builder-search-results');
   const deckBuilderSearchStatus = document.getElementById('deck-builder-search-status');
@@ -278,6 +283,176 @@
   let deckBuilderSecretLairOptions = null;
   let deckBuilderPreconCatalogPromise = null;
   let deckBuilderSecretLairCatalogPromise = null;
+  let deckBuilderRecommendationRequestId = 0;
+  let deckBuilderRecommendationState = null;
+
+  function isDeckHealthLand(card) {
+    const typeLine = card?.cardFaces?.[0]?.typeLine || String(card?.typeLine || '').split(' // ')[0];
+    return /\bland\b/i.test(typeLine) || (!typeLine && card?.cardType === 'Land');
+  }
+
+  function getDeckBuilderHealth(deck) {
+    const cards = [deck?.commander, deck?.secondCommander, ...(deck?.cards || [])]
+      .filter((card) => card && !card.isToken);
+    const health = { lands: 0, ramp: 0, draw: 0, removal: 0, curve: null };
+    const manaValues = [];
+    cards.forEach((card) => {
+      if (isDeckHealthLand(card)) {
+        health.lands += 1;
+        return;
+      }
+      const manaValue = card.typeLine || card.cardFaces?.[0]?.typeLine ? getDeckCardManaValue(card) : null;
+      if (Number.isFinite(manaValue)) manaValues.push(manaValue);
+      const texts = getCardOracleTexts(card);
+      if (texts.some((text) => /\badd\b[^\n.]*\{[wubrgc0-9/]+\}/i.test(text)
+        || (/\bsearch your library\b/i.test(text) && /\bland\b/i.test(text) && /\bbattlefield\b/i.test(text)))) health.ramp += 1;
+      if (texts.some((text) => /\bdraw (?:a|an|one|two|three|four|five|x|\d+|cards?)\b/i.test(text))) health.draw += 1;
+      if (texts.some((text) => /\b(?:destroy|exile) (?:target|all)\b/i.test(text))) health.removal += 1;
+    });
+    if (manaValues.length) health.curve = manaValues.reduce((sum, value) => sum + value, 0) / manaValues.length;
+    return health;
+  }
+
+  function getDeckRecommendationIdentity(deck) {
+    const colors = new Set();
+    [deck?.commander, deck?.secondCommander].filter(Boolean).forEach((card) => {
+      (card.colorIdentity || []).forEach((color) => colors.add(String(color).toLowerCase()));
+    });
+    return [...'wubrg'].filter((color) => colors.has(color)).join('') || 'c';
+  }
+
+  function getDeckRecommendationKey(deck) {
+    return JSON.stringify([deck?.id, deckBuilderLoadId, deckBuilderUser?.username,
+      deck?.commander?.name, deck?.secondCommander?.name, getDeckRecommendationIdentity(deck)]);
+  }
+
+  function getAvailableDeckRecommendations(deck, state) {
+    const included = [deck?.commander, deck?.secondCommander, ...(deck?.cards || []), ...(deck?.maybeboard || [])].filter(Boolean);
+    const names = new Set(included.map((card) => getIdentityKey(card.name)));
+    const oracleIds = new Set(included.map((card) => card.oracleId).filter(Boolean));
+    const colors = new Set(String(state.identity || '').toUpperCase().replace('C', ''));
+    const seen = new Set();
+    return state.cards.filter((card) => {
+      const name = getIdentityKey(card.name);
+      if (!name || names.has(name) || (card.oracleId && oracleIds.has(card.oracleId)) || seen.has(name)
+        || !state.identity || !card.isCommanderLegal || card.isBanned || card.isToken || !Array.isArray(card.colorIdentity)
+        || card.colorIdentity.some((color) => !colors.has(color))
+        || (state.maxPrice && (typeof card.priceUsd !== 'string' || !/^\d+(?:\.\d{1,2})?$/.test(card.priceUsd)
+          || Number(card.priceUsd) > Number(state.maxPrice)))) return false;
+      seen.add(name);
+      return true;
+    });
+  }
+
+  function renderDeckBuilderRecommendations(deck) {
+    if (!deckBuilderHealth || !deckBuilderRecommendationStatus || !deckBuilderRecommendationResults || !deckBuilderRecommendationMore) return;
+    if (deckBuilderRecommendationState && (!deck || deckBuilderRecommendationState.key !== getDeckRecommendationKey(deck))) {
+      deckBuilderRecommendationRequestId += 1;
+      deckBuilderRecommendationState = null;
+    }
+    const health = deck ? getDeckBuilderHealth(deck) : null;
+    ['lands', 'ramp', 'draw', 'removal', 'curve'].forEach((category) => {
+      const target = document.getElementById(`deck-target-${category}`);
+      const output = document.getElementById(`deck-health-${category}`);
+      if (!target || !output) return;
+      const value = health?.[category];
+      if (value == null) {
+        output.textContent = '—';
+      } else if (target.value === '' || !target.validity.valid) {
+        output.textContent = `${category === 'curve' ? value.toFixed(3) : value} — enter a valid target`;
+      } else {
+        const meetsTarget = category === 'curve' ? value <= Number(target.value) : value >= Number(target.value);
+        output.textContent = `${category === 'curve' ? value.toFixed(3) : value} — ${meetsTarget ? 'on target' : category === 'curve' ? 'above target' : 'below target'}`;
+      }
+    });
+    deckBuilderHealth.querySelectorAll('[data-recommendation-category]').forEach((button) => {
+      button.disabled = !deck?.commander || !deckBuilderUser;
+    });
+    const state = deckBuilderRecommendationState;
+    if (!state) {
+      deckBuilderRecommendationStatus.textContent = !deck?.commander ? 'Set a commander to search for suggestions.' : 'Choose a category to search Scryfall.';
+      deckBuilderRecommendationStatus.className = 'status-muted';
+      deckBuilderRecommendationResults.innerHTML = '';
+      deckBuilderRecommendationMore.hidden = true;
+      return;
+    }
+    const available = getAvailableDeckRecommendations(deck, state);
+    const shown = available.slice(0, state.visible);
+    deckBuilderRecommendationStatus.textContent = state.loading ? 'Searching Scryfall...'
+      : state.error || (shown.length ? `Showing ${shown.length} ${state.category} suggestion${shown.length === 1 ? '' : 's'}.`
+        : state.hasMore ? 'No new cards on this page. Show more to search the next page.' : 'No new suggestions found for this category.');
+    deckBuilderRecommendationStatus.className = state.error ? 'status-error' : 'status-muted';
+    const readOnly = !canCurrentUserEditDeck(deck);
+    const reasons = { lands: 'Nonbasic land', ramp: 'Matches mana or land-ramp text', draw: 'Matches card-draw text', removal: 'Matches targeted destroy or exile text', curve: 'Mana value 2 or less' };
+    deckBuilderRecommendationResults.innerHTML = shown.map((card, index) => renderDeckCardRow(card, {
+      isSelected: true, readOnly, recommendationIndex: index, recommendationReason: reasons[state.category],
+    })).join('');
+    deckBuilderRecommendationMore.hidden = state.loading || Boolean(state.error) || (available.length <= state.visible && !state.hasMore);
+  }
+
+  async function loadDeckBuilderRecommendations(category, nextPage = false) {
+    const deck = ensureActiveDeckBuilderRecord();
+    if (!deck?.commander || !deckBuilderUser) return;
+    let state = deckBuilderRecommendationState;
+    if (!nextPage) {
+      const filters = {};
+      deckBuilderRecommendationFilters.querySelectorAll('[data-filter]').forEach((input) => {
+        const value = input.type === 'checkbox' ? (input.checked ? '1' : '') : input.value.trim();
+        if (value) filters[input.dataset.filter] = value;
+      });
+      const maxPrice = filters.maxPrice || '';
+      state = { key: getDeckRecommendationKey(deck), category, identity: '', maxPrice, filters, cards: [], visible: 8, page: 0, hasMore: true, loading: false, error: '' };
+      deckBuilderRecommendationState = state;
+      const manaPattern = /^\d{1,3}(?:\.\d{1,2})?$/;
+      let error = '';
+      if (maxPrice && !/^\d{1,6}(?:\.\d{1,2})?$/.test(maxPrice)) {
+        error = 'Enter a valid maximum USD price from 0 to 999999.99, with at most two decimal places.';
+      } else if (['minManaValue', 'maxManaValue'].some((key) => filters[key] && !manaPattern.test(filters[key]))
+        || (filters.minManaValue && filters.maxManaValue && Number(filters.minManaValue) > Number(filters.maxManaValue))) {
+        error = 'Enter valid mana values from 0 to 999.99; the minimum cannot exceed the maximum.';
+      }
+      if (error) {
+        deckBuilderRecommendationRequestId += 1;
+        state.error = error;
+        renderDeckBuilderRecommendations(deck);
+        return;
+      }
+    }
+    if (!state || state.loading || !state.hasMore || state.key !== getDeckRecommendationKey(deck)) return;
+    const requestId = ++deckBuilderRecommendationRequestId;
+    state.loading = true;
+    renderDeckBuilderRecommendations(deck);
+    try {
+      if (!nextPage) {
+        const commanders = [];
+        for (const commander of [deck.commander, deck.secondCommander].filter(Boolean)) {
+          const verified = await fetchDeckCardByName(commander.name);
+          if (requestId !== deckBuilderRecommendationRequestId || state.key !== getDeckRecommendationKey(activeDeckBuilderRecord)) return;
+          if (!verified || !verified.isCommanderLegal || !Array.isArray(verified.colorIdentity)) {
+            throw new Error(`Unable to verify ${commander.name}'s Commander legality and color identity with Scryfall.`);
+          }
+          commanders.push(verified);
+        }
+        state.identity = getDeckRecommendationIdentity({ commander: commanders[0], secondCommander: commanders[1] });
+      }
+      const params = new URLSearchParams({ mode: 'recommendations', category: state.category, identity: state.identity, page: String(state.page + 1) });
+      Object.entries(state.filters).forEach(([key, value]) => params.set(key, value));
+      const result = await deckBuilderCardRequest(`/api/deck-cards?${params}`);
+      if (requestId !== deckBuilderRecommendationRequestId || state.key !== getDeckRecommendationKey(activeDeckBuilderRecord)) return;
+      if (!Array.isArray(result.cards) || typeof result.hasMore !== 'boolean') throw new Error('Invalid recommendation response.');
+      state.cards.push(...result.cards);
+      state.page += 1;
+      state.hasMore = result.hasMore;
+    } catch (error) {
+      if (requestId !== deckBuilderRecommendationRequestId || state.key !== getDeckRecommendationKey(activeDeckBuilderRecord)) return;
+      state.error = error instanceof Error ? error.message : 'Unable to load recommendations.';
+    } finally {
+      if (requestId === deckBuilderRecommendationRequestId && state.key === getDeckRecommendationKey(activeDeckBuilderRecord)) {
+        state.loading = false;
+        renderDeckBuilderRecommendations(activeDeckBuilderRecord);
+      }
+    }
+  }
 
   function getDeckBuilderGroupedCards(deck) {
     const typeOrder = ['Creature', 'Artifact', 'Enchantment', 'Planeswalker', 'Battle', 'Instant', 'Sorcery', 'Land', 'Other'];
@@ -1750,25 +1925,34 @@
       return;
     }
 
+    if (!await addCardToMaybeboard(deck, card)) return;
+    deckBuilderSelectedCard = null;
+    persistDeckBuilderSelectedCard(null);
+    renderDeckBuilderSelection();
+  }
+
+  async function addCardToMaybeboard(deck, card) {
+    if (!canCurrentUserEditDeck(deck)) {
+      setDeckBuilderSaveStatus(getDeckReadOnlyMessage(deck), 'error');
+      return false;
+    }
     if (card.isToken) {
       await promptLiveAlert('Token cards can only be added to the Tokens section.', 'Token card');
-      return;
+      return false;
     }
 
     const cardNameKey = getIdentityKey(card.name);
     const existsInMaybeboard = (deck.maybeboard || []).some((entry) => getIdentityKey(entry.name) === cardNameKey);
     if (existsInMaybeboard) {
       setDeckBuilderSaveStatus(`${card.name} is already in the maybeboard.`, 'neutral');
-      return;
+      return false;
     }
 
     persistDeckBuilderRecord({
       ...deck,
       maybeboard: [...(deck.maybeboard || []), card],
     }, `${card.name} added to maybeboard.`);
-    deckBuilderSelectedCard = null;
-    persistDeckBuilderSelectedCard(null);
-    renderDeckBuilderSelection();
+    return true;
   }
 
   async function addSelectedCardToTokens() {
@@ -2402,6 +2586,7 @@
 
   function renderDeckCardRow(card, options = {}) {
     const isReadOnly = Boolean(options.readOnly);
+    const isRecommendation = Number.isInteger(options.recommendationIndex);
     const cardNameMarkup = options.isCommander ? buildCommanderDisplayHtml(card.name, escapeHtml(card.name), card) : escapeHtml(card.name);
     const badges = [
       card.isBanned ? '<span class="deck-card-badge deck-card-badge-banned">Banned</span>' : '',
@@ -2411,19 +2596,16 @@
     const statLine = getDeckCardStatLine(card);
     const isExpanded = options.isCommander || options.isSelected || Boolean(options.showArtPicker);
 
-    const imageMarkup = isExpanded && (card.imageLargeUri || card.imageUri)
-      ? `
+    const faceImages = isRecommendation && Array.isArray(card.cardFaces)
+      ? card.cardFaces.filter((face) => face.imageLargeUri || face.imageUri)
+      : [];
+    const images = faceImages.length > 1 ? faceImages : [{ name: card.name, imageLargeUri: card.imageLargeUri, imageUri: card.imageUri }];
+    const imageMarkup = isExpanded ? images.filter((image) => image.imageLargeUri || image.imageUri).map((image) => `
       <div class="deck-card-row-media">
-        <img
-          class="deck-card-row-image"
-          src="${escapeHtml(cardImageUrl(card.imageLargeUri || card.imageUri))}"
-          alt="${escapeHtml(card.name)}"
-          loading="lazy"
-          decoding="async"
-        />
-      </div>`
-      : '';
-    const removeAction = isExpanded
+        <img class="deck-card-row-image" src="${escapeHtml(cardImageUrl(image.imageLargeUri || image.imageUri))}"
+          alt="${escapeHtml(image.name || card.name)}" loading="lazy" decoding="async" />
+      </div>`).join('') : '';
+    const removeAction = isExpanded && !isRecommendation
       ? (options.isSecondCommander
         ? `<button type="button" class="history-delete-button deck-builder-remove-card" data-remove-commander="true" data-remove-second-commander="true"${isReadOnly ? ' disabled' : ''}>Remove</button>`
         : options.isCommander
@@ -2431,6 +2613,7 @@
           : `<button type="button" class="history-delete-button deck-builder-remove-card" data-card-id="${escapeHtml(card.id)}"${isReadOnly ? ' disabled' : ''}>Remove</button>`)
       : '';
     const commanderAction = (isExpanded || !options.deckHasCommander)
+      && !isRecommendation
       && !options.isCommander
       && !options.fromMaybeboard
       && !options.fromTokens
@@ -2440,7 +2623,7 @@
     const addToDeckAction = isExpanded && options.fromMaybeboard
       ? `<button type="button" class="secondary-button deck-builder-maybe-to-deck" data-add-from-maybeboard-id="${escapeHtml(card.id)}"${isReadOnly ? ' disabled' : ''}>Add to Deck</button>`
       : '';
-    const moveToMaybeboardAction = isExpanded && !options.isCommander && !options.fromMaybeboard && !options.fromTokens
+    const moveToMaybeboardAction = isExpanded && !isRecommendation && !options.isCommander && !options.fromMaybeboard && !options.fromTokens
       ? `<button type="button" class="secondary-button deck-builder-move-to-maybeboard" data-move-to-maybeboard-id="${escapeHtml(card.id)}"${isReadOnly ? ' disabled' : ''}>To Maybeboard</button>`
       : '';
     const tokenQuantityAction = options.fromTokens
@@ -2450,7 +2633,7 @@
       <button type="button" class="deck-token-plus" data-add-token-id="${escapeHtml(card.id)}" aria-label="Add one ${escapeHtml(card.name)}"${isReadOnly ? ' disabled' : ''}>+</button>
     `
       : '';
-    const artAction = isExpanded && !options.isBasicLand
+    const artAction = isExpanded && !isRecommendation && !options.isBasicLand
       ? `<button type="button" class="secondary-button deck-builder-change-art" data-change-art-id="${escapeHtml(card.id)}"${isReadOnly ? ' disabled' : ''}>Change Art</button>`
       : '';
     const isArtPickerOpen = Boolean(options.showArtPicker);
@@ -2479,7 +2662,10 @@
       </div>`
       : '';
 
-    const cardDataAttr = options.isCommander ? '' : ` data-card-id="${escapeHtml(card.id)}" data-card-name="${escapeHtml(card.name)}"`;
+    const cardDataAttr = options.isCommander || isRecommendation ? '' : ` data-card-id="${escapeHtml(card.id)}" data-card-name="${escapeHtml(card.name)}"`;
+    const faceDetails = isRecommendation && Array.isArray(card.cardFaces) && card.cardFaces.length > 1
+      ? card.cardFaces.map((face) => `<div class="deck-card-recommendation-face"><p class="deck-card-meta"><strong>${escapeHtml(face.name || '')}</strong> ${escapeHtml(face.typeLine || '')}${face.manaCost ? ` — ${escapeHtml(face.manaCost)}` : ''}</p>${face.oracleText ? `<div class="deck-card-rules-text">${formatCommanderBuilderRichText(face.oracleText)}</div>` : ''}</div>`).join('')
+      : '';
 
     return `
     <div class="deck-card-row${card.isBanned ? ' is-banned' : ''}${options.isCommander ? ' is-commander' : ''}${options.isSelected ? ' is-selected' : ''}${options.isIllegal ? ' is-illegal' : ''}"${cardDataAttr}>
@@ -2490,11 +2676,14 @@
           <p class="deck-card-meta">${escapeHtml(card.typeLine || card.cardType || 'Unknown')}</p>
           ${isExpanded && card.manaCost ? `<p class="deck-card-meta">Mana cost: ${escapeHtml(card.manaCost)}</p>` : ''}
           ${isExpanded && statLine ? `<p class="deck-card-meta">${escapeHtml(statLine)}</p>` : ''}
-          ${isExpanded && rulesText ? `<div class="deck-card-rules-text">${formatCommanderBuilderRichText(rulesText)}</div>` : ''}
+          ${faceDetails || (isExpanded && rulesText ? `<div class="deck-card-rules-text">${formatCommanderBuilderRichText(rulesText)}</div>` : '')}
+          ${isRecommendation ? `<p class="deck-card-meta">${escapeHtml(options.recommendationReason || '')}</p>` : ''}
+          ${isRecommendation ? `<p class="deck-card-meta">${card.priceUsd != null ? `Nonfoil: $${escapeHtml(card.priceUsd)} USD` : 'Nonfoil price unavailable'}</p>` : ''}
           ${badges ? `<div class="deck-card-badge-row">${badges}</div>` : ''}
         </div>
         <div class="deck-card-row-actions">
           ${options.fromTokens ? tokenQuantityAction : ''}
+          ${isRecommendation ? `<button type="button" class="secondary-button" data-recommendation-add="${options.recommendationIndex}"${isReadOnly ? ' disabled' : ''}>Add to maybeboard</button>` : ''}
           ${addToDeckAction}
           ${moveToMaybeboardAction}
           ${commanderAction}
@@ -2740,6 +2929,7 @@
       if (deckBuilderBreakdown) {
         deckBuilderBreakdown.innerHTML = '';
       }
+      renderDeckBuilderRecommendations(null);
       return;
     }
 
@@ -2773,6 +2963,7 @@
     renderDeckBuilderSelection();
     renderDeckBuilderCards(deck);
     renderDeckBuilderBreakdown(deck);
+    renderDeckBuilderRecommendations(deck);
     renderDeckBuilderSearchResults();
     renderDeckBuilderTokenSearchResults();
 
@@ -3571,6 +3762,42 @@
     if (!(bar instanceof HTMLButtonElement) || bar.disabled) return;
     const manaValue = Number.parseInt(bar.dataset.manaValue || '', 10);
     if (Number.isFinite(manaValue)) await showDeckBuilderManaValueCards(manaValue);
+  });
+
+  deckBuilderHealth?.addEventListener('input', () => renderDeckBuilderRecommendations(activeDeckBuilderRecord));
+  deckBuilderRecommendationFilters?.addEventListener('input', () => {
+    deckBuilderRecommendationRequestId += 1;
+    deckBuilderRecommendationState = null;
+    renderDeckBuilderRecommendations(activeDeckBuilderRecord);
+  });
+  deckBuilderHealth?.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-recommendation-category]');
+    if (button && !button.disabled) void loadDeckBuilderRecommendations(button.dataset.recommendationCategory);
+  });
+  deckBuilderRecommendationResults?.addEventListener('click', async (event) => {
+    const image = event.target.closest('.deck-card-row-image');
+    if (image) {
+      openCardImageModal(image.currentSrc || image.src, image.alt || 'Card image');
+      return;
+    }
+    const button = event.target.closest('[data-recommendation-add]');
+    const deck = activeDeckBuilderRecord;
+    const state = deckBuilderRecommendationState;
+    if (!button || button.disabled || !deck || !state || state.key !== getDeckRecommendationKey(deck)) return;
+    const card = getAvailableDeckRecommendations(deck, state)[Number(button.dataset.recommendationAdd)];
+    if (card) await addCardToMaybeboard(deck, card);
+  });
+  deckBuilderRecommendationMore?.addEventListener('click', () => {
+    const deck = activeDeckBuilderRecord;
+    const state = deckBuilderRecommendationState;
+    if (!deck || !state || state.key !== getDeckRecommendationKey(deck)) return;
+    if (getAvailableDeckRecommendations(deck, state).length > state.visible) {
+      state.visible += 8;
+      renderDeckBuilderRecommendations(deck);
+    } else {
+      state.visible += 8;
+      void loadDeckBuilderRecommendations(state.category, true);
+    }
   });
 
   window.addEventListener('beforeunload', (event) => {

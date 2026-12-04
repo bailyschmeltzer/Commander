@@ -20,19 +20,19 @@
 .commander-stats-table td:nth-child(2),
 .commander-stats-table th:nth-child(3),
 .commander-stats-table td:nth-child(3),
-.commander-stats-table th:nth-child(6),
-.commander-stats-table td:nth-child(6),
+.commander-stats-table th:nth-child(4),
+.commander-stats-table td:nth-child(4),
 .commander-stats-table th:nth-child(7),
-.commander-stats-table td:nth-child(7) {
+.commander-stats-table td:nth-child(7),
+.commander-stats-table th:nth-child(8),
+.commander-stats-table td:nth-child(8) {
   width: 5.5%;
 }
 
-.commander-stats-table th:nth-child(4),
-.commander-stats-table td:nth-child(4),
 .commander-stats-table th:nth-child(5),
 .commander-stats-table td:nth-child(5),
-.commander-stats-table th:nth-child(8),
-.commander-stats-table td:nth-child(8),
+.commander-stats-table th:nth-child(6),
+.commander-stats-table td:nth-child(6),
 .commander-stats-table th:nth-child(9),
 .commander-stats-table td:nth-child(9),
 .commander-stats-table th:nth-child(10),
@@ -46,7 +46,9 @@
 .commander-stats-table th:nth-child(14),
 .commander-stats-table td:nth-child(14),
 .commander-stats-table th:nth-child(15),
-.commander-stats-table td:nth-child(15) {
+.commander-stats-table td:nth-child(15),
+.commander-stats-table th:nth-child(16),
+.commander-stats-table td:nth-child(16) {
   width: 7%;
 }
 

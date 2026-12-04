@@ -292,13 +292,13 @@
 
   function renderMessage(message) {
     if (!tableBody) return;
-    tableBody.innerHTML = '<tr><td colspan="15"></td></tr>';
+    tableBody.innerHTML = '<tr><td colspan="16"></td></tr>';
     tableBody.querySelector('td').textContent = message;
   }
 
   function renderLoading() {
     if (!tableBody) return;
-    tableBody.innerHTML = Array.from({ length: 6 }, () => `<tr>${Array.from({ length: 15 }, () => '<td><span class="table-skeleton"></span></td>').join('')}</tr>`).join('');
+    tableBody.innerHTML = Array.from({ length: 6 }, () => `<tr>${Array.from({ length: 16 }, () => '<td><span class="table-skeleton"></span></td>').join('')}</tr>`).join('');
   }
 
   function render() {
@@ -320,6 +320,7 @@
           commander,
           games: stat.games,
           wins: stat.wins,
+          draws: stat.draws,
           avgWinTurn: stat.avgWinTurn,
           pointsPerGame: stat.pointsPerGame,
           winRate: stat.winRate,
@@ -347,6 +348,7 @@
         }
         case 'games': firstValue = first.games; secondValue = second.games; break;
         case 'wins': firstValue = first.wins; secondValue = second.wins; break;
+        case 'draws': firstValue = first.draws; secondValue = second.draws; break;
         case 'avgWinTurn': firstValue = first.avgWinTurn; secondValue = second.avgWinTurn; break;
         case 'pointsPerGame': firstValue = first.pointsPerGame; secondValue = second.pointsPerGame; break;
         case 'winRate': firstValue = first.winRate; secondValue = second.winRate; break;
@@ -378,6 +380,7 @@
           <td>${commanderLabel(commander)}</td>
           <td>${stat.games}</td>
           <td>${stat.wins}</td>
+          <td>${stat.draws}</td>
           <td>${avgWinTurn ? avgWinTurn.toFixed(2) : '—'}</td>
           <td>${formatPointsPerGame(pointsPerGame)}</td>
           <td>${formatPercent(winRate)}</td>
@@ -409,7 +412,7 @@
         </tr>`;
     }).join('');
 
-    tableBody.innerHTML = rows || '<tr><td colspan="15">No commanders match your search.</td></tr>';
+    tableBody.innerHTML = rows || '<tr><td colspan="16">No commanders match your search.</td></tr>';
     updateSortableTableIndicators('commanderStats');
     applyResponsiveTableLabels();
   }

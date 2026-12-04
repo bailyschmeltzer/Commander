@@ -4,7 +4,7 @@ import { deleteGame, getGame, saveGame } from './game-entry-service.mjs';
 import { listPlayerStats } from './stats-service.mjs';
 import { listDecks } from './decks-service.mjs';
 import { deleteDeck, readDeck, saveDeck, transferDeck } from './deck-storage-service.mjs';
-import { fetchDeckArts, fetchDeckCard, fetchDeckCollection, searchDeckTokens } from './deck-cards-service.mjs';
+import { fetchDeckArts, fetchDeckCard, fetchDeckCollection, searchDeckRecommendations, searchDeckTokens } from './deck-cards-service.mjs';
 import { ScryfallError, autocompleteCardNames, fetchCardRulings, fetchCommanderSelection, fetchKeywordCatalog, fetchKeywordReminder } from './commanders-service.mjs';
 import { listCommanderStats, listRankings, setCommanderPower } from './rankings-service.mjs';
 import { createCustomRecord, listRecords, saveRecord } from './records-service.mjs';
@@ -296,6 +296,19 @@ async function handleRequest(request, env, context) {
     const isDeckCards = url.pathname === '/api/deck-cards';
     if (!isAdminPage && !isAuthPath && !isAuditWrite && !isAuditRead && !isGameRead && !isGameWrite && !isPowerWrite && !isCardLookup && !isRecords && !isDrafts && !isLiveGame && !isDeckDetail && !isDeckOwners && !isDeckCards) return env.ASSETS.fetch(request);
     try {
+      if (request.method === 'POST' && (url.pathname === '/api/auth/login' || url.pathname === '/api/auth/password-reset-request')) {
+        if (request.headers.get('Origin') !== url.origin) return json({ error: 'Invalid request origin.' }, 403);
+        const limiter = url.pathname === '/api/auth/login' ? env.LOGIN_RATE_LIMITER : env.RESET_RATE_LIMITER;
+        const ip = request.headers.get('CF-Connecting-IP') || env.LOCAL_RATE_LIMIT_KEY;
+        context.skipFailureAudit = true;
+        if (!ip || !limiter || typeof limiter.limit !== 'function') {
+          throw new Error('Authentication rate limiter or client IP is unavailable');
+        }
+        const result = await limiter.limit({ key: ip });
+        if (typeof result?.success !== 'boolean') throw new Error('Invalid authentication rate limiter response');
+        if (!result.success) return json({ error: 'Too many attempts. Please wait a minute and try again.' }, 429);
+        context.skipFailureAudit = false;
+      }
       const configuredPlayers = loadConfig(env);
       let players = await listAuthPlayers(env.GAMES_DB, configuredPlayers);
       if (isDeckCards) {
@@ -316,6 +329,15 @@ async function handleRequest(request, env, context) {
           else if (mode === 'token-card') result = await fetchDeckCard(url.searchParams.get('name'), { token: true });
           else if (mode === 'tokens') result = await searchDeckTokens(url.searchParams.get('q'));
           else if (mode === 'art') result = await fetchDeckArts(url.searchParams.get('name'), url.searchParams.get('oracleId'));
+          else if (mode === 'recommendations') result = await searchDeckRecommendations(url.searchParams.get('category'), url.searchParams.get('identity'), url.searchParams.get('page'), {
+            maxPrice: url.searchParams.get('maxPrice'),
+            cardType: url.searchParams.get('cardType'),
+            minManaValue: url.searchParams.get('minManaValue'),
+            maxManaValue: url.searchParams.get('maxManaValue'),
+            rarity: url.searchParams.get('rarity'),
+            excludeGameChangers: url.searchParams.get('excludeGameChangers'),
+            sort: url.searchParams.get('sort'),
+          });
           else return json({ error: 'Invalid card lookup.' }, 400);
           return result.error ? json(result, 400) : json(result);
         } catch (error) {
@@ -679,7 +701,7 @@ export default {
       console.error('Request failed:', error);
       response = json({ error: 'Request failed.' }, 500);
     }
-    if (response.status < 400) return response;
+    if (response.status < 400 || context.skipFailureAudit) return response;
     let player = null;
     try {
       player = await readSession(request, loadConfig(env), env);

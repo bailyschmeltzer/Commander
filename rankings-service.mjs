@@ -63,6 +63,16 @@ function placementPoints(place) {
   return { 1: 5, 2: 3, 3: 2, 4: 1 }[place] || 0;
 }
 
+function pointsForRow(row, game) {
+  if (!row.draw) return placementPoints(row.place);
+  return Array.from({ length: game.tiedCount }, (_, index) => placementPoints(index + 1))
+    .reduce((sum, points) => sum + points, 0) / game.tiedCount;
+}
+
+function averagePlace(row, game) {
+  return row.draw ? (game.tiedCount + 1) / 2 : row.place;
+}
+
 function turnWinScore(turn, threshold = 18) {
   const value = Number(turn);
   if (!Number.isFinite(value) || value <= 0) return 0;
@@ -108,15 +118,18 @@ function prepareGames(rawGames) {
       const finishOrder = Array.isArray(game.raw.finishOrder) ? game.raw.finishOrder : [];
       const actor = typeof game.raw.liveSummary?.firstBlood?.actorPlayer === 'string'
         ? game.raw.liveSummary.firstBlood.actorPlayer.trim() : '';
+      const tiedCount = game.view.result === 'draw' ? game.rows.filter((row) => row.place === 1).length : 0;
       return {
         id: game.id,
         date: game.date,
         turn: game.view.endingTurn,
         playerCount: finishOrder.length || game.rows.length,
         firstBloodActor: actor,
+        tiedCount,
         rows: game.rows.map((row) => ({
           ...row,
           place: row.place || (finishOrder.indexOf(row.player) + 1 || null),
+          draw: tiedCount > 1 && row.place === 1,
         })),
       };
     });
@@ -138,7 +151,7 @@ function computePlayerEntries(games, commanderMap) {
       const player = row.player;
       if (!player) return;
       const entry = stats[player] ||= {
-        name: player, games: 0, wins: 0, kills: 0, firstBloods: 0, points: 0, rating: 1500,
+        name: player, games: 0, wins: 0, draws: 0, kills: 0, firstBloods: 0, points: 0, rating: 1500,
         currentWinStreak: 0, placementTotal: 0, placementGames: 0, winTurnTotal: 0, winTurnCount: 0,
         winTurns: [], commanders: {},
       };
@@ -150,8 +163,9 @@ function computePlayerEntries(games, commanderMap) {
         entry.games += 1;
         entry.kills += row.kills;
         entry.firstBloods += firstBlood;
-        entry.points += placementPoints(place) + row.kills + firstBlood;
-        if (place === 1) {
+        entry.points += pointsForRow(row, game) + row.kills + firstBlood;
+        if (row.draw) entry.draws += 1;
+        if (place === 1 && !row.draw) {
           entry.wins += 1;
           if (game.turn) {
             entry.winTurnTotal += game.turn;
@@ -160,17 +174,17 @@ function computePlayerEntries(games, commanderMap) {
           }
         }
         if (place) {
-          entry.placementTotal += place;
+          entry.placementTotal += averagePlace(row, game);
           entry.placementGames += 1;
         }
         if (commander) entry.commanders[commander] = (entry.commanders[commander] || 0) + 1;
       }
-      participants.push({ player, place, kills: row.kills, inWindow });
+      participants.push({ player, place, draw: row.draw, kills: row.kills, inWindow });
     });
     if (participants.length < 2) return;
 
     const before = Object.fromEntries(participants.map(({ player }) => [player, stats[player].rating]));
-    participants.forEach(({ player, place, kills, inWindow }) => {
+    participants.forEach(({ player, place, draw, kills, inWindow }) => {
       if (!inWindow) return;
       let delta = 0;
       participants.forEach((opponent) => {
@@ -179,10 +193,10 @@ function computePlayerEntries(games, commanderMap) {
         delta += actual - 1 / (1 + 10 ** ((before[opponent.player] - before[player]) / 400));
       });
       const entry = stats[player];
-      entry.currentWinStreak = place === 1 ? entry.currentWinStreak + 1 : 0;
+      entry.currentWinStreak = place === 1 && !draw ? entry.currentWinStreak + 1 : 0;
       const streakBonus = entry.currentWinStreak > 1
         ? Math.min(MAX_STREAK_BONUS, (entry.currentWinStreak - 1) * STREAK_BONUS_STEP) : 0;
-      const speedBonus = place === 1 && game.turn ? singleWinBonus(game.turn) : 0;
+      const speedBonus = place === 1 && !draw && game.turn ? singleWinBonus(game.turn) : 0;
       entry.rating += ELO_K_FACTOR * (delta / (participants.length - 1)) + streakBonus + kills * ELO_KILL_BONUS + speedBonus;
     });
   });
@@ -201,6 +215,7 @@ function computePlayerEntries(games, commanderMap) {
       name: entry.name,
       games: entry.games,
       wins: entry.wins,
+      draws: entry.draws,
       kills: entry.kills,
       firstBloods: entry.firstBloods,
       points: entry.points,
@@ -219,16 +234,17 @@ function computeCommanderEntries(games, commanderMap) {
     const commander = commanderMap.get(identityKey(row.commander)) || row.commander;
     if (!commander) return;
     const entry = stats[commander] ||= {
-      name: commander, games: 0, wins: 0, kills: 0, firstBloods: 0, points: 0, placementTotal: 0, placementGames: 0,
+      name: commander, games: 0, wins: 0, draws: 0, kills: 0, firstBloods: 0, points: 0, placementTotal: 0, placementGames: 0,
     };
     const firstBlood = game.firstBloodActor === row.player ? 1 : 0;
     entry.games += 1;
     entry.kills += row.kills;
     entry.firstBloods += firstBlood;
-    entry.points += placementPoints(row.place) + row.kills + firstBlood;
-    if (row.place === 1) entry.wins += 1;
+    entry.points += pointsForRow(row, game) + row.kills + firstBlood;
+    if (row.draw) entry.draws += 1;
+    if (row.place === 1 && !row.draw) entry.wins += 1;
     if (row.place) {
-      entry.placementTotal += row.place;
+      entry.placementTotal += averagePlace(row, game);
       entry.placementGames += 1;
     }
   }));
@@ -236,6 +252,7 @@ function computeCommanderEntries(games, commanderMap) {
     name: entry.name,
     games: entry.games,
     wins: entry.wins,
+    draws: entry.draws,
     kills: entry.kills,
     firstBloods: entry.firstBloods,
     points: entry.points,
@@ -251,7 +268,7 @@ function computeStreaks(games, keyOf) {
   games.forEach((game) => game.rows.forEach((row) => {
     const key = keyOf(row);
     if (!key) return;
-    (appearances[key] ||= []).push({ date: game.date, win: row.place === 1 });
+    (appearances[key] ||= []).push({ date: game.date, win: row.place === 1 && !row.draw });
   }));
   return Object.entries(appearances).map(([name, played]) => {
     let currentWinStreak = 0;
@@ -285,7 +302,7 @@ export function computeRankings(rawGames) {
   games.forEach((game) => game.rows.forEach((row) => {
     if (!row.player) return;
     if (!form.has(row.player)) form.set(row.player, []);
-    form.get(row.player).push(row.place === 1 ? 'W' : 'L');
+    form.get(row.player).push(row.draw ? 'D' : row.place === 1 ? 'W' : 'L');
   }));
 
   const playerStreaks = computeStreaks(games, (row) => row.player);
@@ -356,22 +373,23 @@ export function computeCommanderStats(rawGames, powerRows = []) {
     const commander = commanderMap.get(identityKey(row.commander)) || row.commander;
     if (!commander) return;
     const entry = stats[commander] ||= {
-      name: commander, games: 0, wins: 0, kills: 0, firstBloods: 0, points: 0,
+      name: commander, games: 0, wins: 0, draws: 0, kills: 0, firstBloods: 0, points: 0,
       placementTotal: 0, placementGames: 0, placementScoreTotal: 0, winTurns: [],
     };
     entry.games += 1;
     entry.kills += row.kills;
     const firstBlood = game.firstBloodActor === row.player ? 1 : 0;
     entry.firstBloods += firstBlood;
-    if (row.place === 1) {
+    if (row.draw) entry.draws += 1;
+    if (row.place === 1 && !row.draw) {
       entry.wins += 1;
       if (game.turn) entry.winTurns.push(game.turn);
     }
     if (row.place) {
-      entry.points += placementPoints(row.place);
-      entry.placementTotal += row.place;
+      entry.points += pointsForRow(row, game);
+      entry.placementTotal += averagePlace(row, game);
       entry.placementGames += 1;
-      entry.placementScoreTotal += game.playerCount > 1 ? 1 - (row.place - 1) / (game.playerCount - 1) : 1;
+      entry.placementScoreTotal += game.playerCount > 1 ? 1 - (averagePlace(row, game) - 1) / (game.playerCount - 1) : 1;
     }
   }));
 
@@ -390,6 +408,7 @@ export function computeCommanderStats(rawGames, powerRows = []) {
       name: entry.name,
       games: entry.games,
       wins: entry.wins,
+      draws: entry.draws,
       kills: entry.kills,
       firstBloods: entry.firstBloods,
       avgWinTurn,

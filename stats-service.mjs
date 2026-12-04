@@ -17,7 +17,7 @@ export function computePlayerStats(rawGames) {
   const ensure = (name) => {
     if (!stats.has(name)) {
       stats.set(name, {
-        player: name, games: 0, wins: 0, kills: 0, firstBloods: 0, winTurnTotal: 0, winTurnCount: 0,
+        player: name, games: 0, wins: 0, draws: 0, kills: 0, firstBloods: 0, winTurnTotal: 0, winTurnCount: 0,
         commanders: {}, commanderStats: {}, victims: {}, killers: {},
       });
     }
@@ -36,6 +36,7 @@ export function computePlayerStats(rawGames) {
       const stat = ensure(row.player);
       const won = game.winner === row.player;
       stat.games += 1;
+      if (game.view.result === 'draw' && row.place === 1) stat.draws += 1;
       stat.kills += row.kills;
       if (won) {
         stat.wins += 1;
@@ -71,6 +72,7 @@ export function computePlayerStats(rawGames) {
       player: stat.player,
       games: stat.games,
       wins: stat.wins,
+      draws: stat.draws,
       winRate: (stat.wins / stat.games) * 100,
       firstBloods: stat.firstBloods,
       favoriteCommander: topKey(stat.commanders),

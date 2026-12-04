@@ -53,7 +53,7 @@
   }
 
   function setBodies(html) {
-    [[tableBody, 13], [recentPlayerBody, 7], [recentCommanderBody, 7], [playerStreaksBody, 6], [commanderStreaksBody, 6]]
+    [[tableBody, 14], [recentPlayerBody, 7], [recentCommanderBody, 7], [playerStreaksBody, 6], [commanderStreaksBody, 6]]
       .forEach(([body, columns]) => {
         if (body) body.innerHTML = typeof html === 'function' ? html(columns) : `<tr><td colspan="${columns}">${esc(html)}</td></tr>`;
       });
@@ -95,6 +95,7 @@
       case 'perfGame': return row.pointsPerGame;
       case 'games': return row.games;
       case 'wins': return row.wins;
+      case 'draws': return row.draws;
       case 'currentStreak': return row.currentWinStreak;
       case 'longestStreak': return row.bestWinStreak;
       case 'kills': return row.kills;
@@ -138,7 +139,7 @@
     const { players, commanders, recentPlayers, playerStreaks } = data;
     if (!players.length) {
       renderCards(summary, [{ title: 'No rankings yet', body: 'Save a few games to generate pod standings.' }]);
-      tableBody.innerHTML = '<tr><td colspan="13">No rankings available yet.</td></tr>';
+      tableBody.innerHTML = '<tr><td colspan="14">No rankings available yet.</td></tr>';
       return;
     }
 
@@ -165,13 +166,14 @@
         <td>${perGame(entry.pointsPerGame)}</td>
         <td class="rankings-games-cell">${entry.games}</td>
         <td>${entry.wins}</td>
+        <td>${entry.draws}</td>
         <td>${entry.currentWinStreak}</td>
         <td>${entry.bestWinStreak}</td>
         <td>${entry.kills}</td>
         <td>${entry.firstBloods}</td>
         <td>${avgPlace(entry.avgPlace)}</td>
         <td>${historyLink(entry.favoriteCommander, { commander: entry.favoriteCommander })}</td>
-        <td><span class="form-dots">${entry.form.map((result) => `<span class="form-dot form-dot--${result === 'W' ? 'win' : 'loss'}" title="${result === 'W' ? 'Win' : 'Loss'}">${result}</span>`).join('')}</span></td>
+        <td><span class="form-dots">${entry.form.map((result) => `<span class="form-dot form-dot--${result === 'W' ? 'win' : result === 'D' ? 'draw' : 'loss'}" title="${result === 'W' ? 'Win' : result === 'D' ? 'Draw' : 'Loss'}">${result}</span>`).join('')}</span></td>
       </tr>`).join('');
   }
 
@@ -180,7 +182,7 @@
       <tr>
         <td>${label}</td>
         <td>${entry.games}</td>
-        <td>${entry.points}</td>
+        <td>${Number.isInteger(entry.points) ? entry.points : entry.points.toFixed(2)}</td>
         <td>${percent(entry.winRate)}</td>
         <td>${entry.kills}</td>
         <td>${entry.firstBloods}</td>

@@ -49,6 +49,8 @@ function environment(db) {
     ])).toString('base64url'),
     ADMIN_PASSWORD_SALT: salt.toString('base64url'),
     ADMIN_PASSWORD_VERIFIER: createHmac('sha256', key).update('commander-admin-password-v1').digest('base64url'),
+    LOGIN_RATE_LIMITER: { limit: async () => ({ success: true }) },
+    RESET_RATE_LIMITER: { limit: async () => ({ success: true }) },
     AUDIT_DB: db,
     GAMES_DB: db,
     ASSETS: { fetch: async () => new Response('asset') },
@@ -62,7 +64,7 @@ async function request(worker, env, path, options = {}) {
 function post(body, cookie = '') {
   return {
     method: 'POST',
-    headers: { Origin: 'https://example.test', 'Content-Type': 'application/json', Cookie: cookie },
+    headers: { Origin: 'https://example.test', 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.1', Cookie: cookie },
     body: JSON.stringify(body),
   };
 }

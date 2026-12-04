@@ -93,7 +93,7 @@
   function advisories(rows, firstBloodPlayer, winningTurn) {
     const notes = [];
     if (!firstBloodPlayer) notes.push('No first blood was entered for this game.');
-    if (!winningTurn) notes.push('No winning turn was entered for this game.');
+    if (!winningTurn) notes.push('No ending turn was entered for this game.');
     if (rows.length >= 3 && rows.every((row) => Number(row.kills || 0) === 0)) notes.push('No kill credit was recorded for any elimination.');
     return notes;
   }
@@ -123,7 +123,7 @@
       winningTurnInput.value = game.liveSummary?.turnNumber || '';
       setRows(rowsFromGame(game));
       submitButton.textContent = 'Save changes';
-      setStatus('Editing a saved game.');
+      setStatus(game.result === 'draw' ? 'Editing a drawn game. Tied players share first place.' : 'Editing a saved game.');
     } catch {
       editingGameId = null;
       existingGameId = null;
