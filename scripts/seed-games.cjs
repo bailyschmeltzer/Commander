@@ -145,6 +145,12 @@ async function main() {
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
+  if (restoredDecks) {
+    execFileSync(process.execPath, [
+      path.join(root, 'scripts', 'backfill-deck-readiness.cjs'),
+      ...(persistTo ? ['--persist-to', persistTo] : []),
+    ], { cwd: root, stdio: 'inherit' });
+  }
   console.log(`Seeded ${valid.length} games and attempted to restore ${restoredDecks} full decks into the local database${skipped ? ` (${skipped} invalid games skipped)` : ''}. Existing changed decks are left untouched.`);
 }
 

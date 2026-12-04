@@ -132,13 +132,39 @@ export function validateGameEntry(rows, { firstBloodPlayer, firstBloodTurn, winn
   return '';
 }
 
-function buildLiveSummary(rows, date, firstBloodPlayer, firstBloodTurn, winningTurn, existing) {
-  const eliminated = rows.filter((row) => row.turnKilled !== null);
-  const fastest = eliminated.slice().sort((a, b) => a.turnKilled - b.turnKilled || a.player.localeCompare(b.player))[0];
-  const recordStats = fastest
-    ? { fastestElimination: { value: fastest.turnKilled, holder: '', commander: '', date, notes: `${fastest.player} was eliminated on turn ${fastest.turnKilled}.` } }
-    : null;
-  if (!firstBloodPlayer && !winningTurn && !recordStats) return null;
+function fastestElimination(rows) {
+  return (Array.isArray(rows) ? rows : []).filter((row) => typeof row?.player === 'string' && Number.isInteger(row.turnKilled) && row.turnKilled > 0)
+    .sort((a, b) => a.turnKilled - b.turnKilled || a.player.localeCompare(b.player))[0];
+}
+
+function creditedEliminator(rows, player) {
+  return (Array.isArray(rows) ? rows : []).find((row) =>
+    Array.isArray(row?.killed) && row.killed.some((name) => String(name).toLowerCase() === player.toLowerCase()));
+}
+
+function buildLiveSummary(rows, date, firstBloodPlayer, firstBloodTurn, winningTurn, existingGame) {
+  const existing = existingGame?.liveSummary;
+  const fastest = fastestElimination(rows);
+  const previousFastest = fastestElimination(existingGame?.playerRows);
+  const recordStats = existing?.recordStats && typeof existing.recordStats === 'object'
+    ? { ...existing.recordStats } : {};
+  const previousKiller = previousFastest && creditedEliminator(existingGame.playerRows, previousFastest.player);
+  const currentKiller = fastest && creditedEliminator(rows, fastest.player);
+  const holder = recordStats.fastestElimination?.holder;
+  const previousHolder = Array.isArray(existingGame?.playerRows) ? existingGame.playerRows.find((row) => row?.player === holder) : null;
+  const currentHolder = rows.find((row) => row.player === holder);
+  if (fastest && !(previousFastest?.player === fastest.player && previousFastest.turnKilled === fastest.turnKilled
+    && existingGame.date === date && Number(recordStats.fastestElimination?.value) === fastest.turnKilled
+    && previousKiller?.player === currentKiller?.player && previousKiller?.commander === currentKiller?.commander
+    && (!holder || (previousHolder && currentHolder && previousHolder.commander === currentHolder.commander)))) {
+    recordStats.fastestElimination = {
+      value: fastest.turnKilled, holder: '', commander: '', date, notes: `${fastest.player} was eliminated on turn ${fastest.turnKilled}.`,
+    };
+  } else if (!fastest && previousFastest) {
+    recordStats.fastestElimination = null;
+  }
+  const hasRecordStats = Object.keys(recordStats).length > 0;
+  if (!firstBloodPlayer && !winningTurn && !hasRecordStats && !existing) return null;
   const previous = existing?.firstBlood;
   const actor = rows.find((row) => row.player === firstBloodPlayer);
   return {
@@ -146,16 +172,30 @@ function buildLiveSummary(rows, date, firstBloodPlayer, firstBloodTurn, winningT
     firstBlood: firstBloodPlayer
       ? { ...previous, actorPlayer: firstBloodPlayer, actorCommander: actor?.commander || '', targetPlayer: previous?.targetPlayer || '', turnNumber: firstBloodTurn }
       : null,
-    recordStats: recordStats || existing?.recordStats || null,
+    recordStats: hasRecordStats ? recordStats : null,
     turnNumber: winningTurn,
   };
 }
 
-export async function getGame(db, id) {
-  const row = typeof id === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(id)
+async function getGameRow(db, id) {
+  return typeof id === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(id)
     ? await db.prepare('SELECT raw FROM games WHERE id = ?1').bind(id).first()
     : null;
+}
+
+async function gameRevision(raw) {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export async function getGame(db, id) {
+  const row = await getGameRow(db, id);
   return row ? JSON.parse(row.raw) : null;
+}
+
+export async function getGameForEdit(db, id) {
+  const row = await getGameRow(db, id);
+  return row ? { ...JSON.parse(row.raw), editRevision: await gameRevision(row.raw) } : null;
 }
 
 export async function deleteGame(db, id) {
@@ -181,9 +221,18 @@ export async function saveGame(db, input, { existingId = '', newId = () => crypt
   const winningTurn = optionalInteger(input.winningTurn, 1);
   if (firstBloodTurn.invalid || winningTurn.invalid) return { error: 'Turn numbers must be whole numbers greater than 0.' };
   let existing = null;
+  let existingRaw = null;
   if (existingId) {
-    existing = await getGame(db, existingId);
-    if (!existing) return { error: 'That game no longer exists.', status: 404 };
+    const row = await getGameRow(db, existingId);
+    if (!row) return { error: 'That game no longer exists.', status: 404 };
+    if (typeof input.editRevision !== 'string' || !/^[a-f0-9]{64}$/.test(input.editRevision)) {
+      return { error: 'Reload this game before saving changes.', status: 400 };
+    }
+    if (input.editRevision !== await gameRevision(row.raw)) {
+      return { error: 'This game changed in another session. Reload before saving.', status: 409 };
+    }
+    existingRaw = row.raw;
+    existing = JSON.parse(row.raw);
   }
   const isDraw = existing?.result === 'draw' && rows.filter((row) => row.place === 1).length > 1;
   const error = validateGameEntry(rows, { firstBloodPlayer, firstBloodTurn: firstBloodTurn.value, winningTurn: winningTurn.value, isDraw });
@@ -199,16 +248,34 @@ export async function saveGame(db, input, { existingId = '', newId = () => crypt
     players: sorted.map((row) => row.player),
     playerCommanders: sorted.map((row) => ({ player: row.player, commander: row.commander })),
     finishOrder: sorted.map((row) => row.player),
-    liveSummary: buildLiveSummary(rows, date, firstBloodPlayer, firstBloodTurn.value, winningTurn.value, existing?.liveSummary),
+    liveSummary: buildLiveSummary(rows, date, firstBloodPlayer, firstBloodTurn.value, winningTurn.value, existing),
     notes: text(input.notes, 2000),
   });
-  const statements = [
-    db.prepare('DELETE FROM game_participants WHERE game_id = ?1').bind(game.id),
-    db.prepare('INSERT OR REPLACE INTO games (id, date, winner, player_count, total_kills, view, raw) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)')
-      .bind(game.id, game.date, game.winner, game.playerCount, game.totalKills, JSON.stringify(game.view), JSON.stringify(game.raw)),
-    ...game.rows.map((row, position) => db.prepare('INSERT INTO game_participants (game_id, position, player, commander) VALUES (?1, ?2, ?3, ?4)')
-      .bind(game.id, position, row.player, row.commander)),
-  ];
-  await db.batch(statements);
+  const values = [game.date, game.winner, game.playerCount, game.totalKills, JSON.stringify(game.view), JSON.stringify(game.raw)];
+  let statements;
+  if (existingId) {
+    const guard = 'EXISTS (SELECT 1 FROM games WHERE id = ? AND raw = ?)';
+    statements = [
+      db.prepare(`DELETE FROM game_participants WHERE game_id = ? AND ${guard}`).bind(game.id, game.id, existingRaw),
+      ...game.rows.map((row, position) => db.prepare(`INSERT INTO game_participants (game_id, position, player, commander)
+        SELECT ?, ?, ?, ? WHERE ${guard}`).bind(game.id, position, row.player, row.commander, game.id, existingRaw)),
+      db.prepare('UPDATE games SET date = ?, winner = ?, player_count = ?, total_kills = ?, view = ?, raw = ? WHERE id = ? AND raw = ?')
+        .bind(...values, game.id, existingRaw),
+    ];
+  } else {
+    statements = [
+      db.prepare('INSERT INTO games (id, date, winner, player_count, total_kills, view, raw) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .bind(game.id, ...values),
+      ...game.rows.map((row, position) => db.prepare('INSERT INTO game_participants (game_id, position, player, commander) VALUES (?, ?, ?, ?)')
+        .bind(game.id, position, row.player, row.commander)),
+    ];
+  }
+  const results = await db.batch(statements);
+  if (existingId) {
+    const result = results[results.length - 1];
+    if ((result.meta?.changes ?? result.changes ?? 0) !== 1) {
+      return { error: 'This game changed in another session. Reload before saving.', status: 409 };
+    }
+  }
   return { id: game.id };
 }

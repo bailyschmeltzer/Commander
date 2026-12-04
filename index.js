@@ -18,6 +18,7 @@
   const initialEditId = new URLSearchParams(window.location.search).get('editId') || null;
   let editingGameId = initialEditId;
   let existingGameId = initialEditId;
+  let editRevision = null;
 
   function escape(value) {
     return String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
@@ -30,7 +31,7 @@
   }
 
   function setBusy(busy) {
-    if (submitButton) submitButton.disabled = busy || !user;
+    if (submitButton) submitButton.disabled = busy || !user || Boolean(existingGameId && !editRevision);
   }
 
   function createRow(data = {}) {
@@ -87,6 +88,7 @@
     setRows([]);
     editingGameId = null;
     existingGameId = null;
+    editRevision = null;
     submitButton.textContent = 'Save game';
   }
 
@@ -116,6 +118,8 @@
       const response = await fetch(`/api/games/detail?id=${encodeURIComponent(editingGameId)}`, { credentials: 'same-origin', cache: 'no-store' });
       if (!response.ok) throw new Error('missing');
       const game = await response.json();
+      if (typeof game.editRevision !== 'string' || !/^[a-f0-9]{64}$/.test(game.editRevision)) throw new Error('Invalid game revision.');
+      editRevision = game.editRevision;
       dateInput.value = game.date || today();
       notesInput.value = game.notes || '';
       firstBloodPlayerInput.value = game.liveSummary?.firstBlood?.actorPlayer || '';
@@ -124,16 +128,19 @@
       setRows(rowsFromGame(game));
       submitButton.textContent = 'Save changes';
       setStatus(game.result === 'draw' ? 'Editing a drawn game. Tied players share first place.' : 'Editing a saved game.');
+      setBusy(false);
     } catch {
-      editingGameId = null;
-      existingGameId = null;
-      setStatus('That game could not be loaded. You can still record a new one.', 'error');
+      setStatus('That game could not be loaded. Reload the page before editing.', 'error');
     }
   }
 
   async function save(event) {
     event.preventDefault();
     if (!user) return;
+    if (existingGameId && !editRevision) {
+      setStatus('Reload this game before saving changes.', 'error');
+      return;
+    }
     const rows = readRows();
     const firstBloodPlayer = firstBloodPlayerInput.value.trim();
     const winningTurn = winningTurnInput.value.trim();
@@ -149,6 +156,7 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           id: existingGameId || undefined,
+          editRevision: existingGameId ? editRevision : undefined,
           date: dateInput.value,
           firstBloodPlayer,
           firstBloodTurn: firstBloodTurnInput.value,

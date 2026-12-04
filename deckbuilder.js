@@ -474,6 +474,7 @@
       summary.totalCards === 100 ? null : { label: `Deck currently has ${summary.totalCards} cards.`, tone: 'error' },
       summary.duplicates.length ? { label: `Duplicate card names found: ${summary.duplicates.join(', ')}.`, tone: 'error' } : null,
       summary.bannedCards.length ? { label: `Banned cards: ${summary.bannedCards.join(', ')}.`, tone: 'error' } : null,
+      summary.legalityReview.length ? { label: `Not Commander-legal or unverified: ${summary.legalityReview.join(', ')}.`, tone: 'error' } : null,
       summary.colorViolations.length ? { label: `Color identity violations: ${summary.colorViolations.join(', ')}.`, tone: 'error' } : null,
     ].filter(Boolean);
     deckBuilderValidation.innerHTML = lines.map((line) => `<li class="deck-validation-item deck-validation-${line.tone}">${escapeHtml(line.label)}</li>`).join('');

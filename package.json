@@ -6,6 +6,7 @@
     "auth:build": "node scripts/build-auth-assets.cjs",
     "auth:db": "wrangler d1 execute AUDIT_DB --local --config wrangler.auth.jsonc --file migrations/audit.sql && wrangler d1 execute GAMES_DB --local --config wrangler.auth.jsonc --file migrations/games.sql",
     "games:seed": "node scripts/seed-games.cjs",
+    "decks:backfill": "node scripts/backfill-deck-readiness.cjs",
     "drafts:seed": "node scripts/seed-drafts.cjs",
     "preauth:dev": "npm run auth:build && npm run auth:db",
     "auth:dev": "wrangler dev --config wrangler.auth.jsonc --env-file .dev.vars.auth",

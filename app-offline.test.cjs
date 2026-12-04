@@ -20,6 +20,84 @@ test('commander stats initializes before app.js and displays login status safely
   assert.equal(cell.textContent, 'Log in to view commander stats.');
 });
 
+test('conflicting game edits keep the form and submit the loaded revision', async () => {
+  const listeners = {};
+  const submit = { disabled: false, textContent: '' };
+  const form = {
+    querySelector: () => submit, reset() {},
+    addEventListener: (name, listener) => { listeners[name] = listener; },
+  };
+  const inputs = Object.fromEntries(['game-date', 'game-notes', 'game-first-blood-player', 'game-first-blood-turn', 'game-winning-turn']
+    .map((id) => [id, { value: '' }]));
+  const status = { textContent: '', className: '' };
+  const table = {
+    children: [], set innerHTML(value) { this.children = []; },
+    appendChild(row) { this.children.push(row); },
+    querySelectorAll: () => table.children,
+  };
+  let submitted;
+  const revision = 'a'.repeat(64);
+  const context = vm.createContext({
+    URLSearchParams,
+    document: {
+      getElementById: (id) => ({ 'game-form': form, 'game-status': status, 'player-table-body': table, ...inputs }[id] || null),
+      createElement: () => ({
+        innerHTML: '',
+        querySelector: (selector) => ({ value: { '[name="player"]': 'Alex', '[name="commander"]': 'Atraxa',
+          '[name="place"]': '1', '[name="kills"]': '0', '[name="turnKilled"]': '', '[name="killed"]': '' }[selector] || '' }),
+      }),
+    },
+    window: {
+      location: { search: '?editId=one', pathname: '/' }, history: { replaceState() {} },
+      addEventListener: (name, listener) => { listeners[name] = listener; },
+    },
+    fetch: async (url, options) => {
+      if (url === '/api/games/options') return { ok: true, json: async () => ({}) };
+      if (url.startsWith('/api/games/detail')) return { ok: true, json: async () => ({
+        date: '2026-01-01', notes: 'Original', editRevision: revision, playerRows: [{ player: 'Alex' }],
+      }) };
+      submitted = JSON.parse(options.body);
+      return { ok: false, status: 409, json: async () => ({ error: 'This game changed in another session. Reload before saving.' }) };
+    },
+  });
+  vm.runInContext(fs.readFileSync(`${__dirname}\\index.js`, 'utf8'), context);
+  listeners['commander:auth']({ detail: { user: { username: 'alex' } } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(submit.disabled, false);
+  inputs['game-notes'].value = 'Unsaved changes';
+  await listeners.submit({ preventDefault() {} });
+  assert.equal(submitted.editRevision, revision);
+  assert.equal(submitted.notes, 'Unsaved changes');
+  assert.equal(inputs['game-notes'].value, 'Unsaved changes');
+  assert.match(status.textContent, /changed in another session/);
+});
+
+test('deck validation excludes banned, illegal and unverified cards and ignores reminder text', () => {
+  const context = vm.createContext({
+    window: { CommanderDeckRules: { isUnlimitedCopiesCard: () => false } },
+    getIdentityKey: (name) => String(name || '').toLowerCase(),
+  });
+  vm.runInContext(fs.readFileSync(`${__dirname}\\shared-decks.js`, 'utf8'), context);
+  const deck = {
+    commander: { name: 'Commander', colorIdentity: ['B'], isCommanderLegal: true }, secondCommander: null,
+    cards: Array(99).fill({ name: 'Swamp', colorIdentity: [], isCommanderLegal: true }),
+  };
+  assert.equal(context.getDeckValidationSummary(deck).isValid, true);
+  deck.cards[0] = { name: 'Banned', isBanned: true, colorIdentity: [] };
+  assert.equal(context.getDeckValidationSummary(deck).isValid, false);
+  deck.cards[0] = { name: 'Un-card', isCommanderLegal: false };
+  assert.equal(context.getDeckValidationSummary(deck).isValid, false);
+  assert.deepEqual(Array.from(context.getDeckValidationSummary(deck).legalityReview), ['Un-card']);
+  deck.cards[0] = { name: 'Old card' };
+  assert.equal(context.getDeckValidationSummary(deck).isValid, false);
+  assert.equal(context.normalizeDeckCardEntry({ id: 'old', name: 'Old card' }).isCommanderLegal, null);
+  deck.cards[0] = { name: 'Crypt Ghast', colorIdentity: ['B'], isCommanderLegal: true,
+    oracleText: 'Extort (Whenever you cast a spell (including a copy), you may pay {W/B}.) Add {B}.' };
+  assert.equal(context.getDeckValidationSummary(deck).isValid, true);
+  deck.cards[0] = { name: 'Blue face', isCommanderLegal: true, cardFaces: [{ oracleText: 'Pay {U}.' }] };
+  assert.equal(context.getDeckValidationSummary(deck).colorViolations.length, 1);
+});
+
 test('legacy deck links remain visible without built decks and reject unsafe URLs', async () => {
   const table = { innerHTML: '' };
   const links = { innerHTML: '', textContent: '' };

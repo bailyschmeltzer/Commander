@@ -1,6 +1,6 @@
 import { insertAuditEvents, listAuditEvents, recordServerFailure, validateClientEvents } from './audit-service.mjs';
 import { listGameOptions, listGames } from './games-service.mjs';
-import { deleteGame, getGame, saveGame } from './game-entry-service.mjs';
+import { deleteGame, getGameForEdit, saveGame } from './game-entry-service.mjs';
 import { listPlayerStats } from './stats-service.mjs';
 import { listDecks } from './decks-service.mjs';
 import { deleteDeck, readDeck, saveDeck, transferDeck } from './deck-storage-service.mjs';
@@ -515,6 +515,9 @@ async function handleRequest(request, env, context) {
         if (!player) return json({ error: 'Login required.' }, 401);
         const body = await readJsonBody(request, 32768);
         if (!body || typeof body !== 'object') return json({ error: 'Invalid game.' }, 400);
+        if (request.method === 'PUT' && (typeof body.id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(body.id))) {
+          return json({ error: 'Invalid game ID.' }, 400);
+        }
         const result = await saveGame(env.GAMES_DB, body, { existingId: request.method === 'PUT' ? String(body.id || '') : '' });
         if (result.error) return json({ error: result.error }, result.status || 400);
         return json({ ok: true, id: result.id }, request.method === 'POST' ? 201 : 200, { 'Cache-Control': 'no-store' });
@@ -524,7 +527,7 @@ async function handleRequest(request, env, context) {
         const player = await readSession(request, players, env);
         if (!player) return json({ error: 'Login required.' }, 401);
         if (url.pathname === '/api/games/detail') {
-          const game = await getGame(env.GAMES_DB, url.searchParams.get('id') || '');
+          const game = await getGameForEdit(env.GAMES_DB, url.searchParams.get('id') || '');
           return game ? json(game, 200, { 'Cache-Control': 'private, no-store' }) : json({ error: 'Game not found.' }, 404);
         }
         if (url.pathname === '/api/stats/players') return json(await listPlayerStats(env.GAMES_DB), 200, { 'Cache-Control': 'private, no-store' });

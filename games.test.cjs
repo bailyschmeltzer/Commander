@@ -345,7 +345,11 @@ test('backup import preserves legacy links and manual records without overwritin
   const persist = path.join(directory, 'd1');
   const snapshotFile = path.join(directory, 'backup.json');
   const snapshot = {
-    games: [games[0]], decks: [], powerLevels: {},
+    games: [games[0]], decks: [{
+      id: 'import-deck', name: 'Imported', owner: 'Alex', ownerUserId: 'alex',
+      commander: { name: 'Commander', isCommanderLegal: true }, secondCommander: null,
+      cards: Array(99).fill({ name: 'Plains', isCommanderLegal: true }), maybeboard: [], tokens: [],
+    }], powerLevels: {},
     deckLists: [{ id: 'link-1', owner: 'Alex', commander: 'Atraxa', deckId: '', url: 'https://example.test/deck' }],
     records: [
       { id: 'highest-life-total', manualValue: '42', manualHolder: 'Alex', manualCommander: 'Atraxa', manualDate: '2026-01-02', manualNotes: 'Manual' },
@@ -370,6 +374,7 @@ test('backup import preserves legacy links and manual records without overwritin
       assert.deepEqual({ ...db.prepare('SELECT value, holder, notes FROM records WHERE id = ?').get('highest-life-total') },
         { value: '42', holder: 'Alex', notes: 'Manual' });
       assert.equal(db.prepare('SELECT value FROM records WHERE id = ?').get('custom-1').value, '3');
+      assert.equal(db.prepare('SELECT status FROM deck_readiness WHERE deck_id = ?').get('import-deck').status, 'Ready');
       db.prepare('UPDATE records SET value = ? WHERE id = ?').run('99', 'custom-1');
     } finally {
       db.close();
@@ -457,6 +462,27 @@ test('game history API requires an authenticated session', async () => {
   assert.equal((await call('/api/games', { method: 'POST', headers: writeHeaders, body: '{}' })).status, 401);
   assert.equal((await call('/api/games', { method: 'POST', headers: { ...writeHeaders, Cookie: cookie }, body: '{}' })).status, 400);
   assert.equal((await call('/api/games?limit=500', { headers: { Cookie: cookie } })).status, 400);
+  const headers = { ...writeHeaders, Cookie: cookie };
+  const detail = await (await call('/api/games/detail?id=one', { headers })).json();
+  assert.match(detail.editRevision, /^[a-f0-9]{64}$/);
+  const entry = {
+    id: 'one', date: detail.date, editRevision: detail.editRevision, notes: 'First editor',
+    rows: [
+      { player: 'Alex', commander: 'Atraxa', place: 1, kills: 1, killed: ['Blair'] },
+      { player: 'Blair', commander: 'Korvold', place: 2, kills: 0, turnKilled: 7 },
+    ],
+  };
+  const put = (body) => call('/api/games', { method: 'PUT', headers, body: JSON.stringify(body) });
+  assert.equal((await put({ ...entry, id: '' })).status, 400);
+  assert.equal((await put({ ...entry, editRevision: undefined })).status, 400);
+  assert.equal((await put({ ...entry, editRevision: 'bad' })).status, 400);
+  assert.equal((await put(entry)).status, 200);
+  const participants = db.sqlite.prepare('SELECT * FROM game_participants WHERE game_id = ? ORDER BY position').all('one');
+  const conflict = await put({ ...entry, notes: 'Stale editor', rows: entry.rows.map((row) => ({ ...row, commander: 'Korvold' })) });
+  assert.equal(conflict.status, 409);
+  assert.match((await conflict.json()).error, /changed in another session/);
+  assert.equal(JSON.parse(db.sqlite.prepare('SELECT raw FROM games WHERE id = ?').get('one').raw).notes, 'First editor');
+  assert.deepEqual(db.sqlite.prepare('SELECT * FROM game_participants WHERE game_id = ? ORDER BY position').all('one'), participants);
   assert.equal((await call('/api/stats/players')).status, 401);
   const stats = await (await call('/api/stats/players', { headers: { Cookie: cookie } })).json();
   assert.equal(stats.players.find((player) => player.player === 'Alex').wins, 1);
@@ -545,6 +571,108 @@ test('deck library summarizes validation and commander form on the server', asyn
   ]);
 });
 
+test('deck library readiness checks complete records, banned cards and partner color identities', async () => {
+  const { saveDeck } = await import('./deck-storage-service.mjs');
+  const { listDecks } = await import('./decks-service.mjs');
+  const { backfillDeckReadiness } = await import('./deck-readiness-backfill.mjs');
+  const db = database();
+  const player = { username: 'alex', displayName: 'Alex' };
+  const land = { name: 'Plains', colorIdentity: [], isCommanderLegal: true };
+  const deck = (id, overrides = {}) => ({
+    id, name: id, ownerUserId: 'alex', commander: { name: 'Commander', colorIdentity: ['W'], isCommanderLegal: true },
+    secondCommander: null, cards: Array(99).fill(land), maybeboard: [], tokens: [], ...overrides,
+  });
+  const decks = [
+    deck('ready'),
+    deck('banned', { cards: [{ name: 'Forbidden', isBanned: true }, ...Array(98).fill(land)] }),
+    deck('off-color', { cards: [{ name: 'Off color', isCommanderLegal: true, cardFaces: [{ oracleText: 'Pay {U}' }] }, ...Array(98).fill(land)] }),
+    deck('partners', { secondCommander: { name: 'Partner', manaCost: '{U}', isCommanderLegal: true }, cards: [{ name: 'Blue', colorIdentity: ['U'], isCommanderLegal: true }, ...Array(97).fill(land)] }),
+    deck('colorless', { commander: { name: 'Colorless', colorIdentity: [], isCommanderLegal: true } }),
+    deck('colorless-illegal', { commander: { name: 'Colorless', colorIdentity: [], isCommanderLegal: true }, cards: [{ name: 'Red', manaCost: '{R}', isCommanderLegal: true }, ...Array(98).fill(land)] }),
+    deck('extort', { commander: { name: 'Commander', colorIdentity: ['B'], isCommanderLegal: true, oracleText: 'Extort (You may pay {W/B}.)' },
+      cards: [{ name: 'Crypt Ghast', colorIdentity: ['B'], manaCost: '{3}{B}', isCommanderLegal: true,
+        oracleText: 'Extort (Whenever you cast a spell (including a copy), you may pay {W/B}.) Add {B}.' }, ...Array(98).fill(land)] }),
+    deck('not-legal', { cards: [{ name: 'Un-card', isCommanderLegal: false, isBanned: false }, ...Array(98).fill(land)] }),
+    deck('unknown-legality', { cards: [{ name: 'Old card' }, ...Array(98).fill(land)] }),
+    deck('unknown-commander', { commander: { name: 'Old commander', colorIdentity: ['W'] } }),
+    deck('incomplete'), deck('invalid'), deck('missing'),
+  ];
+  for (const item of decks) assert.ok((await saveDeck(db, player, { deck: item, revision: null })).revision);
+  const noChunkReads = {
+    prepare(sql) {
+      assert.doesNotMatch(sql, /deck_detail_chunks/i);
+      return db.prepare(sql);
+    },
+  };
+  assert.equal((await listDecks(noChunkReads)).decks.find((item) => item.id === 'ready').status, 'Ready');
+  db.sqlite.prepare('UPDATE decks SET color_identity = ? WHERE id = ?').run('["W","B"]', 'extort');
+  db.sqlite.prepare('UPDATE deck_details SET chunk_count = chunk_count + 1 WHERE id = ?').run('incomplete');
+  db.sqlite.prepare('UPDATE deck_detail_chunks SET data = ? WHERE deck_id = ? AND position = 0').run('{', 'invalid');
+  db.sqlite.prepare('DELETE FROM deck_detail_chunks WHERE deck_id = ?').run('missing');
+  db.sqlite.prepare('DELETE FROM deck_details WHERE id = ?').run('missing');
+  const backfill = await backfillDeckReadiness(db);
+  assert.equal(backfill.unavailable, 3);
+  assert.equal(backfill.changed, 0);
+  const listed = (await listDecks(db)).decks;
+  assert.deepEqual(listed.find((item) => item.id === 'extort').commander.colorIdentity, ['B']);
+  const statuses = Object.fromEntries(listed.map(({ id, status }) => [id, status]));
+  assert.deepEqual(statuses, {
+    banned: 'Banned cards found', colorless: 'Ready', 'colorless-illegal': 'Color identity violations', extort: 'Ready',
+    incomplete: 'Validation unavailable', invalid: 'Validation unavailable', missing: 'Validation unavailable',
+    'not-legal': 'Legality needs review', 'off-color': 'Color identity violations', partners: 'Ready', ready: 'Ready',
+    'unknown-commander': 'Legality needs review', 'unknown-legality': 'Legality needs review',
+  });
+});
+
+test('deck readiness follows saved revisions and stale edits cannot replace it', async () => {
+  const { saveDeck, deleteDeck } = await import('./deck-storage-service.mjs');
+  const { listDecks } = await import('./decks-service.mjs');
+  const db = database();
+  const player = { username: 'alex', displayName: 'Alex' };
+  const deck = {
+    id: 'ready-revision', name: 'Deck', ownerUserId: 'alex', commander: { name: 'Commander', isCommanderLegal: true },
+    secondCommander: null, cards: Array(99).fill({ name: 'Plains', isCommanderLegal: true }), maybeboard: [], tokens: [],
+  };
+  const first = await saveDeck(db, player, { deck, revision: null });
+  assert.equal((await listDecks(db)).decks[0].status, 'Ready');
+  const changedDeck = { ...deck, cards: [{ name: 'Un-card', isCommanderLegal: false }, ...deck.cards.slice(1)] };
+  const second = await saveDeck(db, player, { deck: changedDeck, revision: first.revision });
+  assert.equal((await saveDeck(db, player, { deck, revision: first.revision })).status, 409);
+  assert.equal((await listDecks(db)).decks[0].status, 'Legality needs review');
+  db.sqlite.prepare('UPDATE deck_readiness SET revision = ? WHERE deck_id = ?').run(first.revision, deck.id);
+  assert.equal((await listDecks(db)).decks[0].status, 'Validation unavailable');
+  assert.equal((await deleteDeck(db, player.username, deck.id, second.revision)).ok, true);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM deck_readiness').get().count, 0);
+});
+
+test('readiness backfill preserves a concurrent edit and handles multi-page decks', async () => {
+  const { saveDeck } = await import('./deck-storage-service.mjs');
+  const { listDecks } = await import('./decks-service.mjs');
+  const { backfillDeckReadiness } = await import('./deck-readiness-backfill.mjs');
+  const db = database();
+  const player = { username: 'alex', displayName: 'Alex' };
+  const deck = {
+    id: 'large', name: 'Deck', ownerUserId: 'alex',
+    commander: { name: 'Commander', isCommanderLegal: true, oracleText: 'x'.repeat(220000) },
+    secondCommander: null, cards: Array(99).fill({ name: 'Plains', isCommanderLegal: true }), maybeboard: [], tokens: [],
+  };
+  const original = await saveDeck(db, player, { deck, revision: null });
+  db.sqlite.prepare('DELETE FROM deck_readiness WHERE deck_id = ?').run(deck.id);
+  assert.equal((await listDecks(db)).decks[0].status, 'Validation unavailable');
+  assert.deepEqual(await backfillDeckReadiness(db), { updated: 1, unavailable: 0, changed: 0 });
+  assert.equal((await listDecks(db)).decks[0].status, 'Ready');
+
+  const originalBatch = db.batch.bind(db);
+  db.batch = async (statements) => {
+    db.batch = originalBatch;
+    const changedDeck = { ...deck, cards: [{ name: 'Un-card', isCommanderLegal: false }, ...deck.cards.slice(1)] };
+    assert.ok((await saveDeck(db, player, { deck: changedDeck, revision: original.revision })).revision);
+    return originalBatch(statements);
+  };
+  assert.deepEqual(await backfillDeckReadiness(db), { updated: 0, unavailable: 0, changed: 1 });
+  assert.equal((await listDecks(db)).decks[0].status, 'Legality needs review');
+});
+
 test('player stats aggregate wins, kills, first bloods, and rivalries on the server', async () => {
   const { buildGameRecord } = await import('./games-service.mjs');
   const { listPlayerStats } = await import('./stats-service.mjs');
@@ -563,6 +691,21 @@ test('player stats aggregate wins, kills, first bloods, and rivalries on the ser
   assert.deepEqual(byName.Alex.bestDeck, { commander: 'Atraxa', winRate: 100, games: 1 });
   assert.equal(byName.Casey.wins, 1);
   assert.equal(byName.Dana.wins, 1);
+});
+
+test('best deck uses the highest win percentage, then game count and commander name', async () => {
+  const { computePlayerStats } = await import('./stats-service.mjs');
+  const game = (id, commander, won) => ({
+    id, date: '2026-01-01', finishOrder: won ? ['Alex', 'Blair'] : ['Blair', 'Alex'],
+    playerCommanders: [{ player: 'Alex', commander }, { player: 'Blair', commander: 'Other' }],
+  });
+  const best = (items) => computePlayerStats(items).find((row) => row.player === 'Alex').bestDeck;
+  assert.deepEqual(best([game('1', 'First', true), game('2', 'First', false), game('3', 'Better', true)]),
+    { commander: 'Better', winRate: 100, games: 1 });
+  assert.deepEqual(best([game('1', 'Short', true), game('2', 'Long', true), game('3', 'Long', true)]),
+    { commander: 'Long', winRate: 100, games: 2 });
+  assert.deepEqual(best([game('1', 'Zulu', true), game('2', 'Alpha', true)]),
+    { commander: 'Alpha', winRate: 100, games: 1 });
 });
 
 test('commander builder queries Scryfall for a random commander', async () => {
@@ -750,7 +893,7 @@ test('finishing a live game saves history once and rejects stale revisions', asy
 
 test('a live draw preserves eliminations and is reflected in history, stats, rankings and records', async () => {
   const { writeLiveGame, finishLiveGame } = await import('./live-game-service.mjs');
-  const { getGame, saveGame } = await import('./game-entry-service.mjs');
+  const { getGame, getGameForEdit, saveGame } = await import('./game-entry-service.mjs');
   const { listGames } = await import('./games-service.mjs');
   const { computePlayerStats } = await import('./stats-service.mjs');
   const { computeRankings, computeCommanderStats } = await import('./rankings-service.mjs');
@@ -800,11 +943,11 @@ test('a live draw preserves eliminations and is reflected in history, stats, ran
   const records = computeRecords([saved], []);
   assert.equal(records.find((row) => row.key === 'earliest-turn-win').value, '');
   assert.equal(records.find((row) => row.key === 'longest-game').holder, '');
-  const edited = await saveGame(db, { date: saved.date, rows, winningTurn: 8, notes: 'Updated' }, { existingId: saved.id });
+  const edited = await saveGame(db, { date: saved.date, rows, winningTurn: 8, notes: 'Updated', editRevision: (await getGameForEdit(db, saved.id)).editRevision }, { existingId: saved.id });
   assert.equal(edited.id, saved.id);
   assert.equal((await getGame(db, saved.id)).result, 'draw');
   const decisiveRows = rows.map((row) => row.player === 'Blair' ? { ...row, place: 2, turnKilled: 7 } : row);
-  assert.equal((await saveGame(db, { date: saved.date, rows: decisiveRows, winningTurn: 8 }, { existingId: saved.id })).id, saved.id);
+  assert.equal((await saveGame(db, { date: saved.date, rows: decisiveRows, winningTurn: 8, editRevision: (await getGameForEdit(db, saved.id)).editRevision }, { existingId: saved.id })).id, saved.id);
   assert.equal((await getGame(db, saved.id)).result, undefined);
   assert.equal((await listGames(db, new URLSearchParams())).games[0].winner, 'Alex');
 });
@@ -945,7 +1088,7 @@ test('records derive from games, accept manual values, and keep the best', async
 });
 test('game entry validates, canonicalizes names, saves, and edits games', async () => {
   const { buildGameRecord, listGames } = await import('./games-service.mjs');
-  const { getGame, saveGame } = await import('./game-entry-service.mjs');
+  const { getGame, getGameForEdit, saveGame } = await import('./game-entry-service.mjs');
   const db = database();
   seed(db, buildGameRecord, games.slice(0, 1));
   const rows = [
@@ -967,7 +1110,7 @@ test('game entry validates, canonicalizes names, saves, and edits games', async 
   assert.match((await saveGame(db, { ...input, rows: [rows[0], { ...rows[1], place: '1' }] })).error, /Finish places/);
   assert.match((await saveGame(db, { ...input, date: 'soon' })).error, /valid game date/);
 
-  const edited = await saveGame(db, { ...input, notes: 'Changed' }, { existingId: 'new-game' });
+  const edited = await saveGame(db, { ...input, notes: 'Changed', editRevision: (await getGameForEdit(db, 'new-game')).editRevision }, { existingId: 'new-game' });
   assert.equal(edited.id, 'new-game');
   assert.equal((await getGame(db, 'new-game')).notes, 'Changed');
   assert.equal((await listGames(db, new URLSearchParams())).total, 2);
@@ -982,7 +1125,7 @@ test('game entry validates, canonicalizes names, saves, and edits games', async 
   const { ScryfallError } = await import('./commanders-service.mjs');
   const down = await saveGame(db, withNew('Sheoldred, the Apocalypse'), { lookupCard: async () => { throw new ScryfallError('down'); } });
   assert.equal(down.status, 503);
-  assert.equal((await saveGame(db, withNew('Sheoldred, the Apocalypse'), { existingId: 'new-game', lookupCard })).id, 'new-game');
+  assert.equal((await saveGame(db, { ...withNew('Sheoldred, the Apocalypse'), editRevision: (await getGameForEdit(db, 'new-game')).editRevision }, { existingId: 'new-game', lookupCard })).id, 'new-game');
   assert.equal((await getGame(db, 'new-game')).playerRows[1].commander, 'Sheoldred, the Apocalypse');
 
   const { deleteGame } = await import('./game-entry-service.mjs');
@@ -990,4 +1133,99 @@ test('game entry validates, canonicalizes names, saves, and edits games', async 
   assert.equal(await deleteGame(db, 'new-game'), false);
   assert.equal((await listGames(db, new URLSearchParams())).total, 1);
   assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS n FROM game_participants WHERE game_id = ?').get('new-game').n, 0);
+});
+
+test('a concurrent game edit or deletion between read and write cannot be overwritten', async () => {
+  const { buildGameRecord } = await import('./games-service.mjs');
+  const { getGame, getGameForEdit, saveGame, deleteGame } = await import('./game-entry-service.mjs');
+  for (const action of ['edit', 'delete']) {
+    const db = database();
+    seed(db, buildGameRecord, games.slice(0, 1));
+    const editRevision = (await getGameForEdit(db, 'one')).editRevision;
+    const input = {
+      date: '2026-01-02', editRevision, notes: 'Stale',
+      rows: [
+        { player: 'Alex', commander: 'Atraxa', place: 1, kills: 1, killed: ['Blair'] },
+        { player: 'Blair', commander: 'Korvold', place: 2, kills: 0, turnKilled: 7 },
+      ],
+    };
+    const originalBatch = db.batch.bind(db);
+    db.batch = async (statements) => {
+      db.batch = originalBatch;
+      if (action === 'edit') {
+        const rows = input.rows.map((row) => ({ ...row, commander: row.commander === 'Atraxa' ? 'Korvold' : 'Atraxa' }));
+        assert.equal((await saveGame(db, { ...input, rows, notes: 'Concurrent' }, { existingId: 'one' })).id, 'one');
+      } else {
+        assert.equal(await deleteGame(db, 'one'), true);
+      }
+      return originalBatch(statements);
+    };
+    assert.equal((await saveGame(db, input, { existingId: 'one' })).status, 409);
+    const current = await getGame(db, 'one');
+    const participants = db.sqlite.prepare('SELECT player, commander FROM game_participants WHERE game_id = ? ORDER BY position').all('one');
+    if (action === 'edit') {
+      assert.equal(current.notes, 'Concurrent');
+      assert.deepEqual(participants.map((row) => row.commander), ['Korvold', 'Atraxa']);
+    } else {
+      assert.equal(current, null);
+      assert.equal(participants.length, 0);
+    }
+  }
+});
+
+test('editing history preserves live record statistics while updating elimination data', async () => {
+  const { buildGameRecord } = await import('./games-service.mjs');
+  const { getGameForEdit, saveGame } = await import('./game-entry-service.mjs');
+  const { computeRecords } = await import('./records-service.mjs');
+  const db = database();
+  const rows = [
+    { player: 'Alex', commander: 'Atraxa', place: 1, kills: 1, killed: ['Blair'], turnKilled: null },
+    { player: 'Blair', commander: 'Korvold', place: 2, kills: 0, killed: [], turnKilled: 5 },
+  ];
+  const recordStats = {
+    highestSingleHit: { value: 40, holder: 'Alex', date: '2026-01-02' },
+    highestLifeTotal: { value: 70, holder: 'Blair', date: '2026-01-02' },
+    fastestElimination: { value: '5', holder: 'Alex', commander: 'Atraxa', date: '2026-01-02', notes: 'Eliminated Blair.' },
+  };
+  const game = { id: 'live-records', date: '2026-01-02', playerRows: rows, finishOrder: ['Alex', 'Blair'],
+    liveSummary: { turnNumber: 8, durationMinutes: 45, recordStats } };
+  seed(db, buildGameRecord, [game]);
+  const save = async (changedRows) => saveGame(db, {
+    date: game.date, rows: changedRows, winningTurn: 8, notes: 'Edited',
+    editRevision: (await getGameForEdit(db, game.id)).editRevision,
+  }, { existingId: game.id });
+  assert.equal((await save(rows)).id, game.id);
+  let edited = await getGameForEdit(db, game.id);
+  assert.deepEqual(edited.liveSummary.recordStats, recordStats);
+  assert.equal(computeRecords([edited], []).find((record) => record.key === 'highest-damage-dealt').value, '40');
+  assert.equal((await save([{ ...rows[0], kills: 0, killed: [] }, rows[1]])).id, game.id);
+  edited = await getGameForEdit(db, game.id);
+  assert.equal(edited.liveSummary.recordStats.fastestElimination.holder, '');
+  assert.equal((await save([rows[0], { ...rows[1], turnKilled: 6 }])).id, game.id);
+  edited = await getGameForEdit(db, game.id);
+  assert.equal(edited.liveSummary.recordStats.highestLifeTotal.value, 70);
+  assert.equal(edited.liveSummary.recordStats.fastestElimination.value, 6);
+  assert.equal(edited.liveSummary.recordStats.fastestElimination.holder, '');
+  assert.equal(edited.liveSummary.durationMinutes, 45);
+});
+
+test('editing a draw with no eliminations preserves unrelated live statistics', async () => {
+  const { buildGameRecord } = await import('./games-service.mjs');
+  const { getGameForEdit, saveGame } = await import('./game-entry-service.mjs');
+  const db = database();
+  const rows = [
+    { player: 'Alex', commander: 'Atraxa', place: 1, kills: 0, killed: [], turnKilled: null },
+    { player: 'Blair', commander: 'Korvold', place: 1, kills: 0, killed: [], turnKilled: null },
+    { player: 'Casey', commander: 'Breya', place: 3, kills: 0, killed: [], turnKilled: 5 },
+  ];
+  const game = { id: 'draw-records', date: '2026-01-02', result: 'draw', playerRows: rows, finishOrder: rows.map((row) => row.player),
+    liveSummary: { durationMinutes: 45, recordStats: { highestSingleHit: { value: 20 }, fastestElimination: { value: 5 } } } };
+  seed(db, buildGameRecord, [game]);
+  const editRevision = (await getGameForEdit(db, game.id)).editRevision;
+  const changedRows = rows.map((row) => ({ ...row, place: 1, turnKilled: null }));
+  assert.equal((await saveGame(db, { date: game.date, rows: changedRows, editRevision }, { existingId: game.id })).id, game.id);
+  const summary = (await getGameForEdit(db, game.id)).liveSummary;
+  assert.equal(summary.durationMinutes, 45);
+  assert.equal(summary.recordStats.highestSingleHit.value, 20);
+  assert.equal(summary.recordStats.fastestElimination, null);
 });

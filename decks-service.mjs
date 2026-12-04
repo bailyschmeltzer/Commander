@@ -13,12 +13,22 @@ function isUnlimitedCopies(card) {
   return texts.some((entry) => /a deck can have any number of cards named/i.test(entry));
 }
 
+function withoutReminderText(value) {
+  let result = '';
+  let depth = 0;
+  for (const character of String(value || '')) {
+    if (character === '(') depth += 1;
+    else if (character === ')' && depth) depth -= 1;
+    else if (!depth) result += character;
+  }
+  return result;
+}
+
 function effectiveColors(card) {
   const colors = new Set((Array.isArray(card?.colorIdentity) ? card.colorIdentity : [])
     .map((color) => String(color).toUpperCase()).filter((color) => COLOR_ORDER.includes(color)));
-  // Mana symbols in costs and rules text count toward identity, matching the deck builder.
-  const texts = [card?.manaCost, card?.oracleText];
-  (Array.isArray(card?.cardFaces) ? card.cardFaces : []).forEach((face) => texts.push(face?.manaCost, face?.oracleText));
+  const texts = [card?.manaCost, withoutReminderText(card?.oracleText)];
+  (Array.isArray(card?.cardFaces) ? card.cardFaces : []).forEach((face) => texts.push(face?.manaCost, withoutReminderText(face?.oracleText)));
   texts.forEach((entry) => (String(entry || '').match(/\{[^}]+\}/g) || []).forEach((symbol) => {
     (symbol.match(/[WUBRG]/gi) || []).forEach((letter) => colors.add(letter.toUpperCase()));
   }));
@@ -76,17 +86,35 @@ export function buildDeckRecord(raw) {
   };
 }
 
-function statusLabel(row) {
+function summaryStatus(row) {
   if (!row.commander_count) return 'Commander missing';
   if (row.total_cards !== 100) return `${row.total_cards}/100 cards`;
   if (row.duplicate_count) return 'Duplicate cards found';
+  if (row.banned_count) return 'Banned cards found';
+  return '';
+}
+
+export function deckReadiness(deck, summary = buildDeckRecord(deck)) {
+  const status = summaryStatus({
+    commander_count: summary.commanderCount, total_cards: summary.totalCards,
+    duplicate_count: summary.duplicateCount, banned_count: summary.bannedCount,
+  });
+  if (status) return status;
+  const colors = new Set(summary.colorIdentity);
+  if (deck.cards.some((card) => [...effectiveColors(card)].some((color) => !colors.has(color)))) {
+    return 'Color identity violations';
+  }
+  if ([deck.commander, deck.secondCommander, ...deck.cards]
+    .some((card) => card && card.isCommanderLegal !== true)) return 'Legality needs review';
   return 'Ready';
 }
 
 export async function listDecks(db) {
   const [deckRows, gameRows, linkRows] = await Promise.all([
-    db.prepare(`SELECT id, name, owner, commander_name, color_identity, power_level, in_rotation, updated_at,
-      commander_count, total_cards, duplicate_count, banned_count FROM decks`).all(),
+    db.prepare(`SELECT s.id, s.name, s.owner, s.commander_name, s.color_identity, s.power_level, s.in_rotation, s.updated_at,
+      s.commander_count, s.total_cards, s.duplicate_count, s.banned_count, r.status
+      FROM decks s LEFT JOIN deck_details d ON d.id = s.id
+      LEFT JOIN deck_readiness r ON r.deck_id = s.id AND r.revision = d.revision ORDER BY s.id`).all(),
     db.prepare('SELECT raw FROM games ORDER BY date, id').all(),
     db.prepare('SELECT id, owner, commander, commander_oracle_id, deck_id, url FROM legacy_deck_links ORDER BY owner, commander, id').all(),
   ]);
@@ -112,16 +140,16 @@ export async function listDecks(db) {
       url: row.url,
     })),
     decks: deckRows.results.map((row) => ({
-      id: row.id,
-      name: row.name,
-      owner: displayOwner(row.owner),
-      commander: row.commander_name ? { name: row.commander_name, colorIdentity: JSON.parse(row.color_identity) } : null,
-      powerLevel: row.power_level,
-      inRotation: Boolean(row.in_rotation),
-      updatedAt: row.updated_at,
-      status: statusLabel(row),
-      bannedCount: row.banned_count,
-      pointsPerGame: row.commander_name ? pointsByCommander.get(identityKey(row.commander_name)) ?? 0 : null,
+        id: row.id,
+        name: row.name,
+        owner: displayOwner(row.owner),
+        commander: row.commander_name ? { name: row.commander_name, colorIdentity: JSON.parse(row.color_identity) } : null,
+        powerLevel: row.power_level,
+        inRotation: Boolean(row.in_rotation),
+        updatedAt: row.updated_at,
+        status: row.status || summaryStatus(row) || 'Validation unavailable',
+        bannedCount: row.banned_count,
+        pointsPerGame: row.commander_name ? pointsByCommander.get(identityKey(row.commander_name)) ?? 0 : null,
     })),
   };
 }

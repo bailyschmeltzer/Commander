@@ -62,10 +62,10 @@ export function computePlayerStats(rawGames) {
   return [...stats.values()].filter((stat) => stat.games > 0).map((stat) => {
     let bestDeck = null;
     Object.entries(stat.commanderStats).forEach(([commander, deck]) => {
-      const rate = deck.wins / deck.played;
+      const rate = (deck.wins / deck.played) * 100;
       if (!bestDeck || rate > bestDeck.winRate || (rate === bestDeck.winRate && deck.played > bestDeck.games)
         || (rate === bestDeck.winRate && deck.played === bestDeck.games && commander.localeCompare(bestDeck.commander) < 0)) {
-        bestDeck = { commander, winRate: rate * 100, games: deck.played };
+        bestDeck = { commander, winRate: rate, games: deck.played };
       }
     });
     return {

@@ -66,6 +66,12 @@ CREATE TABLE IF NOT EXISTS deck_detail_chunks (
   PRIMARY KEY (deck_id, position)
 );
 
+CREATE TABLE IF NOT EXISTS deck_readiness (
+  deck_id TEXT PRIMARY KEY,
+  revision TEXT NOT NULL,
+  status TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS records (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,

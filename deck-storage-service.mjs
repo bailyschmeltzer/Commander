@@ -1,4 +1,5 @@
-import { buildDeckRecord } from './decks-service.mjs';
+import { buildDeckRecord, deckReadiness } from './decks-service.mjs';
+import { decodeDeckDetail, validDeck } from './deck-detail-codec.mjs';
 
 const ID = /^[a-zA-Z0-9_-]{1,100}$/;
 const REVISION = /^[a-f0-9-]{36}$/i;
@@ -18,19 +19,6 @@ export function splitDeckData(value) {
   return chunks;
 }
 
-function validDeck(deck) {
-  if (!deck || typeof deck !== 'object' || Array.isArray(deck) || !ID.test(deck.id || '')
-    || typeof deck.name !== 'string' || deck.name.length > 120
-    || !Array.isArray(deck.cards) || !Array.isArray(deck.maybeboard) || !Array.isArray(deck.tokens)) return false;
-  const cards = [...deck.cards, ...deck.maybeboard, ...deck.tokens];
-  const validCard = (card) => card && typeof card === 'object' && !Array.isArray(card)
-    && typeof card.name === 'string' && Boolean(card.name.trim());
-  if (cards.length > 1000 || cards.some((card) => !validCard(card))
-    || (deck.commander !== null && !validCard(deck.commander))
-    || (deck.secondCommander !== null && !validCard(deck.secondCommander))) return false;
-  return !deck.secondCommander || Boolean(deck.commander);
-}
-
 export async function readDeck(db, id) {
   if (!ID.test(id || '')) return { error: 'Invalid deck ID.', status: 400 };
   const rows = await db.prepare(`SELECT d.revision, d.owner_user_id, d.chunk_count, c.position, c.data
@@ -42,21 +30,7 @@ export async function readDeck(db, id) {
       ? { error: 'This deck has only a summary. Restore its full record from the backup before editing.', status: 409 }
       : { error: 'Deck not found.', status: 404 };
   }
-  const first = rows.results[0];
-  if (rows.results.length !== first.chunk_count || rows.results.some((row, index) => row.position !== index || typeof row.data !== 'string')) {
-    return { error: 'Deck data is incomplete. Restore the full record before editing.', status: 409 };
-  }
-  let deck;
-  try {
-    deck = JSON.parse(rows.results.map((row) => row.data).join(''));
-  } catch (error) {
-    if (!(error instanceof SyntaxError)) throw error;
-    return { error: 'Deck data is invalid. Restore the full record before editing.', status: 409 };
-  }
-  if (!validDeck(deck) || deck.id !== id || deck.ownerUserId !== first.owner_user_id) {
-    return { error: 'Deck data is invalid. Restore the full record before editing.', status: 409 };
-  }
-  return { deck, revision: first.revision };
+  return decodeDeckDetail(rows.results, id);
 }
 
 async function writeDeck(db, deck, previousRevision, previousOwner) {
@@ -87,6 +61,10 @@ async function writeDeck(db, deck, previousRevision, previousOwner) {
       .bind(deck.id, deck.id, revision, deck.ownerUserId),
     ...chunks.map((chunk, position) => db.prepare(`INSERT INTO deck_detail_chunks (deck_id, position, data)
       SELECT ?, ?, ? WHERE ${guard}`).bind(deck.id, position, chunk, deck.id, revision, deck.ownerUserId)),
+    db.prepare(`INSERT INTO deck_readiness (deck_id, revision, status)
+      SELECT ?, ?, ? WHERE ${guard}
+      ON CONFLICT(deck_id) DO UPDATE SET revision=excluded.revision, status=excluded.status`)
+      .bind(deck.id, revision, deckReadiness(deck, summary), deck.id, revision, deck.ownerUserId),
   ];
   const results = await db.batch(statements);
   if ((results[0].meta?.changes ?? results[0].changes ?? 0) !== 1) {
@@ -133,6 +111,8 @@ export async function deleteDeck(db, username, id, revision) {
         AND lower(p.commander) = lower(decks.commander_name) AND decks.commander_name <> '')`)
       .bind(id, id, username, revision),
     db.prepare(`DELETE FROM deck_detail_chunks WHERE deck_id = ? AND ${guard}
+      AND NOT EXISTS (SELECT 1 FROM decks WHERE id = ?)`).bind(id, id, username, revision, id),
+    db.prepare(`DELETE FROM deck_readiness WHERE deck_id = ? AND ${guard}
       AND NOT EXISTS (SELECT 1 FROM decks WHERE id = ?)`).bind(id, id, username, revision, id),
     db.prepare(`DELETE FROM deck_details WHERE id = ? AND owner_user_id = ? AND revision = ?
       AND NOT EXISTS (SELECT 1 FROM decks WHERE id = ?)`).bind(id, username, revision, id),

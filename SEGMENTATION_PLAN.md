@@ -13,6 +13,22 @@ owner-only; administrators can assign ownerless decks. Performance is commander-
 The local backup seed also restores manual Pod Records and legacy deck links.
 Legacy links, including links without a matching built deck, appear read-only
 on the Deck Library page; their browser copies and the backup are preserved.
+The library reads a compact readiness status saved with each deck revision; it
+does not load full deck records for the listing. The status checks card count,
+duplicates, banned cards, stored Commander legality and color identity. Cards
+with missing or negative legality data require review; older records may need
+cards removed and re-added to refresh their legality data. Legality reflects
+stored card data, not a live check.
+
+After applying the updated schema to an existing database, run
+`npm run decks:backfill` locally to calculate statuses for existing decks.
+For a preview using a custom persistence directory, add `-- --persist-to <path>`.
+The local games seed runs this backfill after restoring full decks. The
+backfill checks complete deck data and guards against concurrent changes;
+missing or invalid records remain unavailable. For production, apply the
+schema and run `npm run decks:backfill -- --remote --config wrangler.production.jsonc`
+only after explicitly authorizing those remote changes. Until backfilled, decks
+that otherwise look ready show validation unavailable.
 For local previews, card images use the existing Cloudflare image proxy; deployed
 Workers fetch the same Scryfall images directly. The shared card image helper
 handles direct, legacy proxy, and already-proxied Scryfall URLs across the deck
@@ -37,6 +53,9 @@ server version if it is needed. Older browser-local games can be restored
 explicitly when there is no active server game; the original copy is retained.
 The undo history is shortened as needed to fit the request size limit. Browser
 storage can be cleared or unavailable, so it is not a guaranteed backup.
+Editing a completed History game requires its current revision. A conflicting
+save is rejected without clearing the form; copy any unsaved changes before
+reloading the game.
 
 The Draft & Prerelease page now uses its own controller and server-backed draft
 results in the local games database. Run `npm run auth:db` to add its table to an

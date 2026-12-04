@@ -89,7 +89,7 @@ function normalizeDeckCardEntry(card) {
     count: Number.isFinite(Number(card.count)) ? Math.max(1, Number(card.count)) : 1,
     isBanned: Boolean(card.isBanned),
     isGameChanger: Boolean(card.isGameChanger),
-    isCommanderLegal: Boolean(card.isCommanderLegal),
+    isCommanderLegal: typeof card.isCommanderLegal === 'boolean' ? card.isCommanderLegal : null,
     isToken: Boolean(card.isToken),
   };
 }
@@ -265,18 +265,27 @@ function extractColorsFromManaSymbols(text) {
   return colors;
 }
 
+function withoutReminderText(value) {
+  let result = '';
+  let depth = 0;
+  for (const character of String(value || '')) {
+    if (character === '(') depth += 1;
+    else if (character === ')' && depth) depth -= 1;
+    else if (!depth) result += character;
+  }
+  return result;
+}
+
 function getCardEffectiveColorIdentity(card) {
   const colors = new Set(
     (Array.isArray(card?.colorIdentity) ? card.colorIdentity : [])
       .map((c) => String(c).toUpperCase())
       .filter((c) => 'WUBRG'.includes(c))
   );
-  // Also scan mana cost and oracle text on the card and all faces so phyrexian
-  // mana symbols and similar edge cases can't be missed.
-  const textsToScan = [card?.manaCost, card?.oracleText];
+  const textsToScan = [card?.manaCost, withoutReminderText(card?.oracleText)];
   if (Array.isArray(card?.cardFaces)) {
     card.cardFaces.forEach((face) => {
-      textsToScan.push(face?.manaCost, face?.oracleText);
+      textsToScan.push(face?.manaCost, withoutReminderText(face?.oracleText));
     });
   }
   textsToScan.forEach((t) => extractColorsFromManaSymbols(t).forEach((c) => colors.add(c)));
@@ -322,6 +331,9 @@ function getDeckValidationSummary(deck) {
   normalizedDeck.cards.forEach((card) => {
     if (card.isBanned) bannedCards.push(card.name);
   });
+  const legalityReview = [...new Set([commander, secondCommander, ...normalizedDeck.cards]
+    .filter((card) => card && !card.isBanned && card.isCommanderLegal !== true)
+    .map((card) => card.name))];
 
   const commanderCount = (commander ? 1 : 0) + (secondCommander ? 1 : 0);
   const totalCards = normalizedDeck.cards.length + commanderCount;
@@ -350,8 +362,9 @@ function getDeckValidationSummary(deck) {
     totalCards,
     duplicates,
     bannedCards,
+    legalityReview,
     colorViolations,
-    isValid: validCommanderCount && totalCards === 100 && !duplicates.length && !colorViolations.length,
+    isValid: validCommanderCount && totalCards === 100 && !duplicates.length && !bannedCards.length && !legalityReview.length && !colorViolations.length,
   };
 }
 
