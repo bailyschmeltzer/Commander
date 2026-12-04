@@ -1,5 +1,258 @@
 # Commander Tracker - Code Segmentation Plan
 
+Deck Builder saves full deck records to the games database, with owner-only
+editing and revision checks. Apply the local schema with `npm run auth:db`, then
+restore backup games and full decks with `npm run games:seed -- --git-ref origin/main`
+or provide a snapshot path. This seed is local only and leaves changed server
+records untouched. A summary without a complete record cannot be edited until
+the record is restored. The Deck Library also offers explicit browser-deck
+import; it keeps browser copies and skips server IDs and conflicting local
+copies. Administrators can assign a new deck to a configured player or transfer
+an existing deck's ownership after saving pending edits. Other editing remains
+owner-only; administrators can assign ownerless decks. Performance is commander-wide.
+The local backup seed also restores manual Pod Records and legacy deck links.
+Legacy links, including links without a matching built deck, appear read-only
+on the Deck Library page; their browser copies and the backup are preserved.
+The library reads a compact readiness status saved with each deck revision; it
+does not load full deck records for the listing. The status checks card count,
+duplicates, banned cards, stored Commander legality and color identity. Cards
+with missing or negative legality data require review; older records may need
+cards removed and re-added to refresh their legality data. Legality reflects
+stored card data, not a live check.
+
+After applying the updated schema to an existing database, run
+`npm run decks:backfill` locally to calculate statuses for existing decks.
+For a preview using a custom persistence directory, add `-- --persist-to <path>`.
+The local games seed runs this backfill after restoring full decks. The
+backfill checks complete deck data and guards against concurrent changes;
+missing or invalid records remain unavailable. For production, apply the
+schema and run `npm run decks:backfill -- --remote --config wrangler.production.jsonc`
+only after explicitly authorizing those remote changes. Until backfilled, decks
+that otherwise look ready show validation unavailable.
+For local previews, card images use the existing Cloudflare image proxy; deployed
+Workers fetch the same Scryfall images directly. The shared card image helper
+handles direct, legacy proxy, and already-proxied Scryfall URLs across the deck
+builder, commander builder, rulings, and playtest pages.
+
+Playtest Lab loads server deck summaries and full records using the current
+authenticated deck APIs. Browser-local decks remain available, labeled
+separately; the server record takes precedence when IDs match. Playtest sessions
+remain on the current device and existing sessions are restored without
+requiring a server deck. Saved card faces are retained, and missing face data
+is requested from the current card API when logged in.
+
+Live Tracker saves one active game per logged-in user in the games database.
+Completed games are saved to History. Run `npm run auth:db` to add its tables to
+an existing local database. Saving requires login and a working connection.
+Live games support two to six players in clockwise seat order. Starting life can
+be changed during setup. Every commander name, including historical suggestions,
+is checked against Scryfall and must match a real card before starting a game.
+Unsaved changes are kept in a browser recovery copy when possible; conflicts do
+not overwrite the server game. Download the recovery copy before choosing the
+server version if it is needed. Older browser-local games can be restored
+explicitly when there is no active server game; the original copy is retained.
+The undo history is shortened as needed to fit the request size limit. Browser
+storage can be cleared or unavailable, so it is not a guaranteed backup.
+Editing a completed History game requires its current revision. A conflicting
+save is rejected without clearing the form; copy any unsaved changes before
+reloading the game.
+
+The Draft & Prerelease page now uses its own controller and server-backed draft
+results in the local games database. Run `npm run auth:db` to add its table to an
+existing local database. Saving requires login; deleting requires an administrator.
+Official draft sets come from Scryfall. If older results exist in this browser,
+the page offers an explicit import, leaving the original browser data intact.
+To restore backup results to the local database, run
+`npm run drafts:seed -- --git-ref origin/main` or provide a snapshot path.
+Existing imported results are not overwritten. Re-running the command can
+restore results deleted since the previous import.
+Imports require valid dates, records, and placements; historical entries may
+have no set code. Errors are shown
+without deleting the old data. This does not migrate other devices or backups.
+
+## Isolated login prototype
+
+The login uses the first name of a player in a recorded game. On first login,
+a non-admin player uses the existing temporary password and must choose a new
+password before accessing authenticated services. The same rule applies after
+an administrator resets the account to the initial password. Because the
+temporary password is predictable, anyone who knows the username can claim the
+account until it is changed. Coordinate each reset and change it immediately;
+this is not suitable for protecting sensitive data in a public deployment.
+
+Changed passwords must contain at least 12 characters and are stored as salted
+HMAC-SHA-256 verifiers in the games database, not as plaintext. These fast
+verifiers deliberately have no password stretching to minimize CPU usage;
+anyone who obtains them can guess passwords much faster than with PBKDF2. Do not
+reuse passwords or rely on these accounts to protect sensitive information.
+Password changes
+require the current password except during a mandatory initial reset. Players
+who forget their password can use "Forgot password?" with their username to
+notify an administrator. The Admin Logs page lists pending requests and allows
+administrators to reset player passwords. Requests are unverified: confirm the
+player's identity before resetting their password. An admin cannot reset the
+administrator account to a predictable default.
+
+`baily` is the only administrator and retains the separately configured private
+password until voluntarily changed. The configuration command can restore
+administrator access by setting a new private password. Admin page access is
+checked by the Worker. The
+admin log page lists local app changes and failures, not successful logins or
+successful reads. Password changes and administrator resets are recorded by
+the server with the actor and affected account. These events are queued with
+the credential update and delivered to the audit database when logs are read;
+if delivery fails, the log request reports an error and the events remain queued
+for retry. The page supports filters, pagination, and JSON/CSV export.
+
+The initial roster is seeded from a backup. Players subsequently recorded in
+game history are registered when someone logs in, requests a password reset,
+or an administrator resets a password or opens the deck owner roster. Their usernames are persisted
+so later name collisions cannot rename existing accounts; colliding first names
+receive numeric suffixes. The original configured roster must not be regenerated
+without reconciling its usernames with the registered accounts.
+The session is shared across
+pages on the same origin and remains signed in until logout or a password reset.
+Logging out revokes that session; changing or resetting a password revokes all
+sessions for the account. Session checks renew the persistent cookie, but
+browsers can independently limit its lifetime or clear site data. Legacy
+whole-app cloud sync remains unavailable.
+
+To run the isolated login locally:
+
+1. Run `npm ci`.
+2. Run `npm run auth:seed -- --git-ref origin/main` to use the latest fetched
+   backup, or `npm run auth:seed -- path\to\snapshot.json` for another snapshot.
+   This creates `.dev.vars.auth` and refuses to overwrite an existing file.
+3. Run `npm run auth:admin-password` in an interactive terminal and enter a
+   long, unique private password twice. The password is not echoed or saved;
+   its salted verifier is stored in the ignored local configuration. Restart the
+   server after setting or changing it.
+4. Run `npm run auth:dev` and open the local HTTP URL shown by Wrangler. Startup
+   initializes an isolated local D1 audit database without clearing its data.
+   Opening HTML files directly with `file://` cannot use the login service.
+
+The seed and generated public assets are ignored by Git. The separate
+`wrangler.auth.jsonc` has no production storage bindings and is not deployed
+by these steps. Deployment requires separate configuration and secrets; do not
+use the old production storage. Login and password-reset requests are limited
+per client IP to 10 and 3 requests per 60 seconds respectively. All attempts
+count, including successful ones; people on a shared network share an allowance.
+Cloudflare's limits are approximate and apply separately at each location, not
+globally. Rate-limited requests do not create audit records. Missing bindings,
+client IPs, or rate-limiter errors cause authentication to fail closed. Local
+preview uses a shared fallback key because Wrangler does not provide a client
+IP; that fallback is not configured in production. Cloudflare has an open
+report of deployed rate-limit bindings allowing requests beyond their threshold;
+local tests and a dry-run do not establish that production enforcement works.
+Verify enforcement on an isolated deployed Worker before relying on it.
+The application must be tested before any public deployment. Older PBKDF2 player credentials
+are converted to fast verifiers on successful login without changing their
+passwords or sessions, but their 600,000-iteration verification does not work
+on the tested Cloudflare runtime. Convert them locally before transferring them,
+or reset the affected player accounts. An older administrator configuration
+must be regenerated with `npm run auth:admin-password` using the same private
+password before production use; this invalidates prior administrator sessions
+and supersedes any administrator password changed since that configuration was
+created. A synthetic Worker on the account successfully tested the fast HMAC
+operation, but did not measure CPU time or validate the complete application
+against free-tier limits.
+The pinned runtime
+supports compatibility date 2026-08-27, which should be revisited when Wrangler
+is upgraded.
+
+## Production preparation
+
+`wrangler.production.jsonc` binds both database interfaces to the populated
+`commander-production` D1 database and lists the required secret names without
+containing their values. It targets the existing `commander` Worker and keeps
+its workers.dev address enabled. Deploying this configuration will replace
+the live app; never use it for staging. Required-secret declarations alone do
+not configure the secrets.
+
+Build assets with `npm run auth:build`, then check the configuration without a
+deployment:
+
+```
+npx wrangler deploy --config wrangler.production.jsonc --dry-run
+```
+
+This does not test production bindings or
+the application runtime. Staging must use a separate Worker, separate D1
+database, and separate secrets; never test writes against production D1.
+Before cutover, configure the production roster, session secret, and private
+administrator verifier securely. The production roster should include all
+players found in the game backup; do not copy preview credential records:
+players will start with their existing temporary defaults and change them on
+first login. Prepare a separate ignored local configuration without changing
+the preview or uploading anything:
+
+```
+npm run auth:seed -- --production --git-ref origin/main
+npm run auth:admin-password -- --production
+```
+
+The first command refuses to overwrite an existing `.dev.vars.production` file.
+The second runs in an interactive terminal and accepts the current private
+administrator password without echoing or storing it; do not paste it in chat.
+Both commands only prepare local values and do not configure a deployed Worker.
+Keep this file private, and do not regenerate its roster or session secret after
+cutover without planning for existing accounts and sessions.
+
+Apply `migrations/auth-players.sql` to the existing production
+database as a separately authorized migration before deploying this version.
+Reconcile changes made to the old live data
+since the initial import, validate real application behavior and usage, and
+agree on a backup and rollback plan.
+
+### D1 recovery
+
+The selected recovery method is Cloudflare D1 Time Travel. It is automatic and
+costs no extra charge for database history or restoration. The Workers Free
+plan retains up to seven days; the account's plan must be confirmed. This is
+not an independent backup if the database or account is unavailable or
+deleted, and it does not protect changes older than the retention window.
+Worker secrets and configuration are not stored in D1 and need separate
+protection.
+
+Check the current recovery bookmark without changing data:
+
+```
+npx wrangler d1 time-travel info GAMES_DB --config wrangler.production.jsonc
+```
+
+In an actual recovery, identify the desired time (including its timezone),
+save the current bookmark, and verify the target database before running:
+
+```
+npx wrangler d1 time-travel restore GAMES_DB --config wrangler.production.jsonc --timestamp "<RFC3339 timestamp>"
+```
+
+Restoration overwrites the entire database in place, cancels in-flight queries,
+and rolls back newer games, decks, accounts, and audit records. Record the
+previous bookmark returned by the command so the restore can be undone within
+the retention window. Never run it against production for a test.
+
+Audit entries are retained for 90 days and deleted on the next database read or
+write after expiry; cleanup cannot run while the local server is stopped. The
+database is local to this test environment and is not synced between devices.
+Browser-reported events are not independently verified. They are queued on the
+device for retry if delivery fails, but cannot be guaranteed if browser storage
+is unavailable or cleared, or if an error is never reported to the app. Queued
+events are marked anonymous if the active account no longer matches. New audit
+events include selected game, deck, draft, record, and live-game fields, with
+before-and-after values for changed fields and card counts (up to 15 changes per
+event; individual displayed values are capped at 120 characters). Notes and deck
+URLs are identified as changed but their contents are not recorded. Failure
+details use fixed explanations and service categories;
+passwords, request bodies, query strings, and raw errors are not captured.
+Older events cannot recover details that were never logged.
+
+The game tracker caches player and commander options separately from the local
+state. When the saved-state revision matches, it delays parsing the full state
+until a game is accessed or saved; editing a game loads it immediately. Older
+data or a missing or stale cache requires a full load before the cache can be
+rebuilt. The app still reads the serialized local state to check its revision.
+
 ## Phase 1: Extract Shared Utilities (Priority: HIGH)
 
 ### Module: shared-constants.js (placed in root, then moved to shared/)
@@ -16,8 +269,6 @@ Contains localStorage operations:
 - readLocalStorageValue()
 - writeLocalStorageValue()
 - removeLocalStorageValue()
-- loadSyncPendingChangesState()
-- setSyncPendingChanges()
 - getStorageWarningMessage()
 
 ### Module: shared-dom.js
@@ -59,12 +310,23 @@ Modal dialog system:
 - promptLiveTextarea()
 - Other modal utilities
 
-### Module: shared-sync.js
-Cloud sync state management:
-- Sync state variables
-- hasLoadedCloudState()
-- getCloudStateLoadStatus()
-- Cloud sync functions
+The obsolete whole-app sync controls have been removed. Server-backed records
+are saved through their page APIs and require a connection; they become visible
+on other devices after loading the relevant page. Playtest sessions and live
+game recovery copies remain on the device. Existing browser data and pending
+legacy sync metadata are not deleted or automatically uploaded.
+
+## Controller-first rule
+Code used by a single page lives in that page's controller; `app.js` keeps only
+shared helpers. Dead code is removed. Single-page helpers moved into `rankings.js`,
+`commanderstats.js`, `decklists.js`, `records.js`, `livegame.js` and `deckbuilder.js`.
+Shared helpers moved into classic scripts loaded before `app.js`: `shared-games.js`,
+`shared-decks.js`, `shared-identity.js`, `shared-ui.js` (sortable tables) and `shared-lookups.js` (dropdowns). `app.js` went from 4,902 to 1,268 lines. Menu and commander identity display helpers live in `shared-page-ui.js`; commander input resolution lives in `shared-decks.js`. Saved-game normalizers, power levels and record helpers live in `shared-saved-games.js`. The prompt/card-image modal lives in `shared-live-modal.js`. Identity renaming moved into `commanderstats.js` (its only user).
+Remaining shared code includes local recovery and legacy import support.
+
+History and Player Stats are server-backed (`/api/games*`, `/api/stats/players`,
+`games-service.mjs`, `stats-service.mjs`). Seed games with
+`npm run games:seed -- --git-ref origin/main`.
 
 ## Phase 2: Extract Page-Specific Code
 - livegame.js → livegame-page.js
@@ -90,4 +352,13 @@ Cloud sync state management:
 - Storage error message is a global - will need to handle as exported function
 - DOM elements need lazy initialization since not all pages use all elements
 - Modal system is heavily used across pages - critical to extract properly
-- Sync functions are complex and interdependent - extract carefully
+- Test server-backed saves against isolated storage before a production cutover.
+
+
+## Status: server-backed rebuilds
+
+Rebuilt on the auth worker with per-page controllers (app.js is now about 1,200 lines): History, Player Stats, Pod Rankings, Commander Stats, Deck Library, Deck Selector, Commander Builder (Scryfall lookups via commanders-service.mjs), and Pod Records (records-service.mjs, GET/PUT/POST /api/records, records table in migrations/games.sql).
+
+At this stage, remaining local-state pages were Game Tracker, Live Tracker, and Deck Builder.
+
+Update: Game Tracker, Live Tracker, and Deck Builder are server-backed.

@@ -8,6 +8,44 @@
   const submitButton = document.querySelector('#deck-selector-form button[type="submit"]');
   let spinTimer = null;
   let rotation = 0;
+  let user;
+  let decks = null;
+  let requestId = 0;
+  let applyDefaultOwner = false;
+
+  function setMessage(message, status) {
+    if (results) results.innerHTML = `<p>${String(message).replace(/&/g, '&amp;').replace(/</g, '&lt;')}</p>`;
+    if (wheelStatus) wheelStatus.textContent = status ?? message;
+    if (ownerList) ownerList.innerHTML = '';
+  }
+
+  async function load() {
+    if (!user) return;
+    const currentRequest = ++requestId;
+    decks = null;
+    setMessage('Loading decks...');
+    try {
+      const response = await fetch('/api/decks', { credentials: 'same-origin', cache: 'no-store' });
+      let body = null;
+      try {
+        body = await response.json();
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+      }
+      if (currentRequest !== requestId) return;
+      if (response.status === 401) {
+        user = null;
+        setMessage('Log in to use the deck selector.');
+        return;
+      }
+      if (!response.ok || !Array.isArray(body?.decks)) throw new Error(body?.error || 'Decks are unavailable.');
+      decks = body.decks;
+      render();
+    } catch (error) {
+      if (currentRequest !== requestId) return;
+      setMessage(error instanceof TypeError ? 'Unable to reach the deck service.' : error.message);
+    }
+  }
 
   function getSelectedOwners() {
     if (!ownerList) {
@@ -29,49 +67,10 @@
   }
 
   function getDeckOwnerGroups() {
-    const deckLists = loadDeckLists().map(normalizeDeckListEntry).filter(Boolean);
-    const deckListByDeckId = new Map();
-    const deckListByOwnerCommander = new Map();
-    deckLists.forEach((entry) => {
-      const deckId = String(entry.deckId || '').trim();
-      const ownerKey = getIdentityKey(entry.owner || '');
-      const commanderKey = getIdentityKey(entry.commander || '');
-      if (deckId && !deckListByDeckId.has(deckId)) {
-        deckListByDeckId.set(deckId, entry);
-      }
-      if (ownerKey && commanderKey) {
-        const compositeKey = `${ownerKey}::${commanderKey}`;
-        if (!deckListByOwnerCommander.has(compositeKey)) {
-          deckListByOwnerCommander.set(compositeKey, entry);
-        }
-      }
-    });
-    const selectorDecks = loadDecks()
-      .map(normalizeDeckRecord)
-      .filter((deck) => Boolean(deck?.commander?.name && deck?.owner))
-      .filter((deck) => deck.inRotation !== false)
-      .map((deck) => {
-        const ownerKey = getIdentityKey(deck.owner || '');
-        const commanderKey = getIdentityKey(deck.commander?.name || '');
-        const linkedDeckList = deckListByDeckId.get(deck.id)
-          || (ownerKey && commanderKey ? deckListByOwnerCommander.get(`${ownerKey}::${commanderKey}`) : null);
-        return {
-          id: deck.id,
-          deckId: deck.id,
-          owner: deck.owner,
-          commander: deck.commander.name,
-          url: String(linkedDeckList?.url || '').trim(),
-        };
-      });
-    return selectorDecks.reduce((groups, entry) => {
-      const owner = (entry.owner || '').trim();
-      if (!owner) {
-        return groups;
-      }
-      if (!groups[owner]) {
-        groups[owner] = [];
-      }
-      groups[owner].push(entry);
+    return (decks || []).reduce((groups, deck) => {
+      const owner = String(deck.owner || '').trim();
+      if (!owner || !deck.commander?.name || !deck.inRotation) return groups;
+      (groups[owner] ||= []).push({ id: deck.id, deckId: deck.id, owner, commander: deck.commander.name });
       return groups;
     }, {});
   }
@@ -288,37 +287,33 @@
       return;
     }
 
-    const safeUrl = escapeHtml(deck.url);
     const safeOwner = escapeHtml(deck.owner || 'Unassigned');
     const safePool = escapeHtml(selectedOwners.join(', '));
-    const buildHref = deck.deckId
-      ? `deckbuilder.html?deckId=${encodeURIComponent(deck.deckId)}`
-      : `deckbuilder.html?der=${encodeURIComponent(deck.commander)}`;
-    const deckUrlMarkup = deck.url
-      ? `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer">Open deck list</a>`
-      : '<p class="status-muted">No deck URL saved for this deck yet.</p>';
+    const buildHref = `deckbuilder.html?deckId=${encodeURIComponent(deck.deckId)}`;
 
     results.innerHTML = `
     <article class="deck-selector-card">
       <p class="deck-selector-owner">From pool: ${safePool}</p>
       <h3>${buildCommanderTextHtml(deck.commander)}</h3>
       <p>Owned by ${safeOwner}</p>
-      ${deckUrlMarkup}
       <a href="${escapeHtml(buildHref)}" class="secondary-button">Build This Deck</a>
     </article>`;
   }
 
   function render() {
-    if (!ownerList || !results || !wheelStatus) {
+    if (!ownerList || !results || !wheelStatus || !user || !decks) {
       return;
     }
 
     const ownerGroups = getDeckOwnerGroups();
     const owners = Object.keys(ownerGroups).sort(compareTextValues);
     const previouslySelected = new Set(getSelectedOwners());
-    const shouldDefaultSelection = !previouslySelected.size;
-    const currentDisplayName = normalizeIdentityLabel(getCurrentSyncDisplayName());
-    const defaultOwner = owners.includes(currentDisplayName) ? currentDisplayName : '';
+    if (applyDefaultOwner) {
+      applyDefaultOwner = false;
+      const names = [user.displayName, user.username].filter(Boolean).map((name) => String(name).toLowerCase());
+      const own = owners.find((owner) => owner === user.displayName) || owners.find((owner) => names.includes(owner.toLowerCase()));
+      if (own) previouslySelected.add(own);
+    }
 
     if (!owners.length) {
       ownerList.innerHTML = '<p class="status-muted">Add in-rotation decks with owners to use the selector.</p>';
@@ -329,7 +324,7 @@
     }
 
     ownerList.innerHTML = owners.map((owner) => {
-      const checked = previouslySelected.has(owner) || (shouldDefaultSelection && defaultOwner && owner === defaultOwner) ? ' checked' : '';
+      const checked = previouslySelected.has(owner) ? ' checked' : '';
       const count = ownerGroups[owner]?.length || 0;
       return `
       <label class="deck-selector-option">
@@ -443,6 +438,26 @@
       spin(getSelectedOwners());
     });
   }
+
+  window.addEventListener('commander:auth', (event) => {
+    const next = event.detail?.user || null;
+    if ((next?.username || null) === (user?.username || null) && user !== undefined) return;
+    user = next;
+    requestId += 1;
+    decks = null;
+    applyDefaultOwner = Boolean(user);
+    if (spinTimer) {
+      clearTimeout(spinTimer);
+      spinTimer = null;
+    }
+    if (!user) {
+      setMessage('Log in to use the deck selector.');
+      return;
+    }
+    load();
+  });
+
+  setMessage('Checking login...');
 
   window.CommanderDeckSelector = {
     hasView: () => Boolean(results || ownerList),

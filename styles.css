@@ -70,6 +70,10 @@ header p {
   font-size: 0.86rem;
 }
 
+.sync-status[hidden] {
+  display: none;
+}
+
 .page-switch {
   position: relative;
   z-index: 40;
@@ -312,6 +316,28 @@ label {
 }
 
 .dropdown-menu.active { display: block; }
+
+.lookup-menu {
+  position: fixed;
+  z-index: 5000;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid #aaaaaa;
+  border-radius: 6px;
+  background: #ffffff;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+}
+
+.lookup-menu[hidden] { display: none; }
+
+.lookup-menu-item {
+  padding: 8px 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.lookup-menu-item:hover,
+.lookup-menu-item.highlighted { background: #eef1fb; }
 
 .dropdown-item {
   padding: 8px 12px;
@@ -1112,11 +1138,6 @@ body.is-resizing-table-column * {
     grid-area: seat5;
   }
 
-  .page-live-game.live-table-mode.live-table-mode-5 .live-seat-3 {
-    width: auto;
-    justify-self: stretch;
-  }
-
   .page-live-game.live-table-mode .live-player-card-body {
     position: absolute;
     width: calc(var(--live-card-height, 0px) - 16px);
@@ -1268,11 +1289,6 @@ body.is-resizing-table-column * {
     font-size: clamp(5.4rem, 17vw, 8.5rem);
   }
 
-  .page-live-game.live-table-mode.live-table-mode-5 .live-seat-3 .live-player-life,
-  .page-live-game.live-table-mode.live-table-mode-5 .live-seat-3 .live-player-life-button {
-    font-size: clamp(4rem, 13vw, 5.8rem);
-  }
-
   .page-live-game.live-table-mode .live-quick-action {
     min-height: 0;
     height: 100%;
@@ -1380,33 +1396,15 @@ body.is-resizing-table-column * {
     gap: 4px;
   }
 
-  .page-live-game.live-table-mode.live-table-mode-5 .live-seat-3 .live-player-content-overlay {
-    grid-template-columns: 88px minmax(0, 1fr) 9ch;
-    gap: 6px;
-  }
-
   .page-live-game.live-table-mode .live-player-action-column {
     gap: 4px;
     grid-auto-rows: minmax(0, 1fr);
     min-height: 0;
   }
 
-  .page-live-game.live-table-mode.live-table-mode-5 .live-seat-3 .live-player-action-column {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-rows: repeat(3, minmax(0, 1fr));
-    grid-auto-flow: row;
-    gap: 3px;
-    align-content: stretch;
-  }
-
   .page-live-game.live-table-mode.live-table-mode-5 .live-quick-action {
     padding: 4px 1px;
     font-size: 0.58rem;
-  }
-
-  .page-live-game.live-table-mode.live-table-mode-5 .live-seat-3 .live-quick-action {
-    padding: 3px 4px;
-    font-size: 0.56rem;
   }
 
   .page-live-game.live-table-mode.live-table-mode-5 .live-player-title-block h3 {
@@ -1423,10 +1421,6 @@ body.is-resizing-table-column * {
     justify-content: center;
   }
 
-  .page-live-game.live-table-mode.live-table-mode-5 .live-seat-3 .live-player-card-topline {
-    margin-bottom: 2px;
-  }
-
   .page-live-game.live-table-mode.live-table-mode-5 .live-player-damage-panel {
     padding: 2px 3px;
     font-size: 0.62rem;
@@ -1438,15 +1432,6 @@ body.is-resizing-table-column * {
 
   .page-live-game.live-table-mode.live-table-mode-5 .live-card-damage-list {
     font-size: 0.54rem;
-  }
-
-  .page-live-game.live-table-mode.live-table-mode-5 .live-seat-3 .live-player-toggle-compact {
-    padding: 2px 1px;
-  }
-
-  .page-live-game.live-table-mode.live-table-mode-5 .live-seat-3 .live-player-toggle-compact span {
-    font-size: 0.5rem;
-    line-height: 0.84;
   }
 
   .page-live-game.live-table-mode .live-player-toggle-compact {
@@ -2118,4 +2103,43 @@ body.is-resizing-table-column * {
 .rulings-card-image:hover,
 .deck-card-row-image:hover {
   opacity: 0.8;
+}
+
+/* Read-only data tables size every column to its content on desktop; the wrapper scrolls if the table is wider. */
+@media (min-width: 901px) {
+  .rankings-table,
+  .player-stats-table,
+  .commander-stats-table,
+  .deck-library-table,
+  .history-game-table {
+    table-layout: auto;
+    width: max-content;
+    min-width: 100%;
+  }
+
+  .rankings-table col,
+  .player-stats-table col,
+  .commander-stats-table col,
+  .deck-library-table col,
+  .history-game-table col {
+    width: auto !important;
+  }
+
+  .rankings-table th,
+  .rankings-table td,
+  .player-stats-table th,
+  .player-stats-table td,
+  .commander-stats-table th,
+  .commander-stats-table td,
+  .deck-library-table th,
+  .deck-library-table td,
+  .history-game-table th,
+  .history-game-table td {
+    width: auto !important;
+    max-width: none !important;
+    white-space: nowrap !important;
+    word-break: normal !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+  }
 }

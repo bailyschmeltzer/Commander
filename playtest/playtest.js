@@ -6,6 +6,8 @@
   const HISTORY_LIMIT = 120;
 
   const deckSelect = document.getElementById('playtest-deck-select');
+  const deckStatusEl = document.getElementById('playtest-deck-status');
+  const refreshDecksButton = document.getElementById('playtest-refresh-decks');
   const shuffleSeedInput = document.getElementById('playtest-shuffle-seed');
   const loadDeckButton = document.getElementById('playtest-load-deck');
   const shuffleButton = document.getElementById('playtest-shuffle');
@@ -129,6 +131,11 @@
   };
 
   const ACTION_LOG_LIMIT = 100;
+  let user;
+  let browserDecks = [];
+  let serverDecks = [];
+  let catalogRequestId = 0;
+  let deckLoadRequestId = 0;
 
   function makeId() {
     return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
@@ -197,6 +204,7 @@
       return;
     }
 
+    deckLoadRequestId += 1;
     state.deckId = String(snapshot.deckId || '');
     state.deckName = String(snapshot.deckName || '');
     state.life = Number.isFinite(Number(snapshot.life)) ? Number(snapshot.life) : 40;
@@ -261,6 +269,7 @@
   }
 
   function commitMutation(callback, successMessage, actionLabel, options) {
+    deckLoadRequestId += 1;
     const beforeSnapshot = getRuntimeSnapshot();
     pushUndoSnapshot(beforeSnapshot);
     const mutationResult = callback();
@@ -333,6 +342,9 @@
       imageLargeUri: String(card.imageLargeUri || '').trim(),
       typeLine: String(card.typeLine || '').trim(),
       scryfallUri: String(card.scryfallUri || '').trim(),
+      cardFaces: Array.isArray(card.cardFaces) ? card.cardFaces : [],
+      power: String(card.power || '').trim(),
+      toughness: String(card.toughness || '').trim(),
       count: Number.isFinite(Number(card.count)) ? Math.max(1, Number(card.count)) : 1,
       isToken: Boolean(card.isToken),
     };
@@ -349,13 +361,14 @@
     const secondCommander = normalizeDeckCardEntry(deck.secondCommander);
     const cards = Array.isArray(deck.cards) ? deck.cards.map(normalizeDeckCardEntry).filter(Boolean) : [];
 
-    if (!cards.length && !commander && !secondCommander) {
+    if (!id || (!cards.length && !commander && !secondCommander)) {
       return null;
     }
 
     return {
       id,
       name,
+      owner: String(deck.owner || '').trim(),
       commander,
       secondCommander,
       cards,
@@ -392,63 +405,64 @@
       addDecks(parseJsonSafe(localStorage.getItem(key) || '', null));
     }
 
-    const decksById = new Map();
-    updateDeckCatalog(mergedDecks);
+    browserDecks = mergedDecks.map(normalizeDeckRecord).filter(Boolean);
   }
 
-  function updateDeckCatalog(candidates) {
+  function updateDeckCatalog() {
     const decksById = new Map();
-
-    candidates.forEach((deck) => {
-      const normalized = normalizeDeckRecord(deck);
-      if (normalized) {
-        decksById.set(normalized.id, normalized);
-      }
+    browserDecks.forEach((deck) => {
+      decksById.set(deck.id, { ...deck, source: 'browser' });
     });
-
-    state.deckCatalog = [...decksById.values()].sort((a, b) => String(a?.name || '').localeCompare(String(b?.name || ''), undefined, { sensitivity: 'base' }));
+    serverDecks.forEach((deck) => {
+      const id = String(deck?.id || '').trim();
+      if (id) decksById.set(id, {
+        id,
+        name: String(deck.name || '').trim() || 'Untitled Deck',
+        owner: String(deck.owner || '').trim(),
+        source: 'server',
+      });
+    });
+    state.deckCatalog = [...decksById.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
   }
 
-  async function refreshDeckCatalogFromCloud() {
-    const user = String(localStorage.getItem('commanderTrackerSyncUser') || '').trim();
-    const token = String(localStorage.getItem('commanderTrackerSyncToken') || '').trim();
-    if (!user || !token) {
+  async function refreshDeckCatalog() {
+    const requestId = ++catalogRequestId;
+    const selected = deckSelect.value || state.deckId;
+    loadDeckCatalog();
+    serverDecks = [];
+    updateDeckCatalog();
+    renderDeckOptions();
+    if (!user) {
+      deckStatusEl.textContent = 'Log in to see server decks. Browser decks and this playtest session remain on this device.';
       return;
     }
-
+    deckStatusEl.textContent = 'Loading server decks...';
     try {
-      const response = await fetch('/api/state', {
-        method: 'GET',
-        headers: {
-          'X-User-Name': user,
-          'X-Pod-Token': token,
-        },
-        cache: 'no-store',
-        credentials: 'same-origin',
-      });
-      if (!response.ok) {
-        return;
-      }
-
+      const response = await fetch('/api/decks', { cache: 'no-store', credentials: 'same-origin' });
       const payload = await response.json();
-      const cloudState = payload?.state && typeof payload.state === 'object' ? payload.state : payload;
-      if (!Array.isArray(cloudState?.decks)) {
-        return;
+      if (requestId !== catalogRequestId) return;
+      if (!response.ok || !Array.isArray(payload?.decks)) {
+        throw new Error(payload?.error || 'Deck service returned an invalid response.');
       }
-
-      updateDeckCatalog([...state.deckCatalog, ...cloudState.decks]);
-      renderDeckOptions();
-    } catch {
-      // Local decks remain usable when cloud refresh is unavailable.
+      serverDecks = payload.decks;
+      updateDeckCatalog();
+      renderDeckOptions(selected);
+      deckStatusEl.textContent = serverDecks.length
+        ? 'Server decks are up to date. Playtest sessions are saved on this device.'
+        : 'No server decks found. Playtest sessions are saved on this device.';
+    } catch (error) {
+      if (requestId !== catalogRequestId) return;
+      deckStatusEl.textContent = `${error instanceof TypeError ? 'Unable to reach the deck service.' : error.message} Browser decks and the current session remain available.`;
     }
   }
 
-  function renderDeckOptions() {
+  function renderDeckOptions(previousSelection = '') {
+    const selected = deckSelect.value || previousSelection || state.deckId;
     deckSelect.innerHTML = '';
     if (!state.deckCatalog.length) {
       const emptyOption = document.createElement('option');
       emptyOption.value = '';
-      emptyOption.textContent = 'No saved decks found on this device';
+      emptyOption.textContent = 'No saved decks available';
       deckSelect.appendChild(emptyOption);
       return;
     }
@@ -461,13 +475,11 @@
     state.deckCatalog.forEach((deck) => {
       const option = document.createElement('option');
       option.value = deck.id;
-      option.textContent = deck.name;
+      option.textContent = `${deck.name}${deck.owner ? ` — ${deck.owner}` : ''} (${deck.source === 'server' ? 'server' : 'browser'})`;
       deckSelect.appendChild(option);
     });
 
-    if (state.deckId) {
-      deckSelect.value = state.deckId;
-    }
+    if (state.deckCatalog.some((deck) => deck.id === selected)) deckSelect.value = selected;
   }
 
   function expandDeckCards(deck) {
@@ -789,11 +801,31 @@
     initializeOpeningHand(nextHandSize);
   }
 
-  function loadDeckIntoSession(deckId) {
-    const deck = state.deckCatalog.find((entry) => entry.id === deckId);
-    if (!deck) {
+  async function loadDeckIntoSession(deckId) {
+    const entry = state.deckCatalog.find((candidate) => candidate.id === deckId);
+    if (!entry) {
       setStatus('Choose a valid saved deck first.');
       return;
+    }
+
+    const requestId = ++deckLoadRequestId;
+    let deck = entry;
+    if (entry.source === 'server') {
+      setStatus(`Loading ${entry.name}...`);
+      try {
+        const response = await fetch(`/api/decks/detail?id=${encodeURIComponent(deckId)}`, {
+          cache: 'no-store', credentials: 'same-origin',
+        });
+        const payload = await response.json();
+        if (requestId !== deckLoadRequestId) return;
+        if (!response.ok) throw new Error(payload?.error || 'Unable to load this deck.');
+        deck = normalizeDeckRecord(payload?.deck);
+        if (!deck || deck.id !== deckId) throw new Error('The deck record is empty or invalid.');
+      } catch (error) {
+        if (requestId !== deckLoadRequestId) return;
+        setStatus(`${error instanceof TypeError ? 'Unable to reach the deck service.' : error.message} The current session was not changed.`);
+        return;
+      }
     }
 
     const expandedCards = expandDeckCards(deck);
@@ -820,34 +852,37 @@
       state.zones.command = commandCards;
     }, `Loaded ${deck.name}. Library ready with ${libraryCards.length} cards.${state.shuffleSeed ? ` Seed: ${state.shuffleSeed}.` : ''}`, 'Load Deck');
 
-    void hydrateLoadedDeckCardFaces(deckId, expandedCards.map((card) => card.name));
+    void hydrateLoadedDeckCardFaces(deckId, expandedCards);
   }
 
-  async function hydrateLoadedDeckCardFaces(deckId, cardNames) {
-    const uniqueNames = [...new Set(cardNames.map((name) => String(name || '').trim()).filter(Boolean))];
-    if (!uniqueNames.length) {
+  async function hydrateLoadedDeckCardFaces(deckId, cards) {
+    const missingFaces = cards.filter((card) => card.cardFaces.length < 2);
+    const uniqueNames = [...new Set(missingFaces.map((card) => card.name).filter(Boolean))];
+    if (!uniqueNames.length || !user) {
       return;
     }
-
+    const instanceIds = new Set(missingFaces.map((card) => card.instanceId));
     try {
-      const response = await fetch('/api/deck-cards-bulk', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ names: uniqueNames }),
-        cache: 'no-store',
-      });
-      if (!response.ok || state.deckId !== deckId) {
-        return;
+      const facesByName = new Map();
+      for (let offset = 0; offset < uniqueNames.length; offset += 500) {
+        const response = await fetch('/api/deck-cards', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ names: uniqueNames.slice(offset, offset + 500) }),
+          cache: 'no-store',
+          credentials: 'same-origin',
+        });
+        const payload = await response.json();
+        if (state.deckId !== deckId) return;
+        if (!response.ok || !Array.isArray(payload?.cards)) throw new Error(payload?.error || 'Card service returned an invalid response.');
+        payload.cards.forEach((card) => {
+          if (!Array.isArray(card?.cardFaces) || card.cardFaces.length < 2) return;
+          [card.name, ...card.cardFaces.map((face) => face.name)].forEach((name) => {
+            const key = String(name || '').trim().toLowerCase();
+            if (key) facesByName.set(key, card.cardFaces);
+          });
+        });
       }
-
-      const payload = await response.json();
-      const facesByName = new Map((Array.isArray(payload?.cards) ? payload.cards : [])
-        .map((entry) => {
-          const name = String(entry?.name || '').trim().toLowerCase();
-          const cardFaces = Array.isArray(entry?.card?.cardFaces) ? entry.card.cardFaces : [];
-          return [name, cardFaces];
-        })
-        .filter(([name, cardFaces]) => name && cardFaces.length > 1));
 
       if (!facesByName.size) {
         return;
@@ -857,7 +892,7 @@
       zoneNames.forEach((zone) => {
         state.zones[zone].forEach((card) => {
           const cardFaces = facesByName.get(String(card.name || '').trim().toLowerCase());
-          if (!cardFaces || card.cardFaces.length > 1) {
+          if (!instanceIds.has(card.instanceId) || !cardFaces || card.cardFaces.length > 1) {
             return;
           }
           card.cardFaces = cardFaces.map((face) => ({
@@ -867,7 +902,9 @@
             imageUri: String(face?.imageLargeUri || face?.imageUri || '').trim(),
             imageSmallUri: String(face?.imageUri || '').trim(),
           }));
-          card.faceIndex = 0;
+          card.faceIndex = Math.max(0, card.cardFaces.findIndex((face) => face.name.toLowerCase() === card.name.toLowerCase()));
+          if (card.imageUri) card.cardFaces[card.faceIndex].imageUri = card.imageUri;
+          if (card.imageSmallUri) card.cardFaces[card.faceIndex].imageSmallUri = card.imageSmallUri;
           changed = true;
         });
       });
@@ -876,8 +913,9 @@
         renderAll();
         saveSession();
       }
-    } catch {
-      // The deck remains fully playable if optional face metadata cannot load.
+    } catch (error) {
+      if (state.deckId !== deckId || !zoneNames.some((zone) => state.zones[zone].some((card) => instanceIds.has(card.instanceId)))) return;
+      deckStatusEl.textContent = `${error instanceof TypeError ? 'Unable to reach the card service.' : error.message} Some card faces may be unavailable; the session remains playable.`;
     }
   }
 
@@ -1266,7 +1304,7 @@
       cardEl.appendChild(tokenFace);
     } else {
       const image = document.createElement('img');
-      image.src = displayImage;
+      image.src = cardImageUrl(displayImage);
       image.alt = displayName;
       image.loading = 'lazy';
       image.decoding = 'async';
@@ -1334,9 +1372,9 @@
       if (card.faceDown) {
         return;
       }
-      const imageSrc = card.imageUri || card.imageSmallUri;
+      const imageSrc = displayImage;
       if (imageSrc) {
-        openImageModal(imageSrc, card.name);
+        openImageModal(imageSrc, displayName);
       }
     });
 
@@ -1450,7 +1488,7 @@
     }
 
     pileElement.style.backgroundImage = topCard.imageUri || topCard.imageSmallUri
-      ? `url("${String(topCard.imageUri || topCard.imageSmallUri).replace(/"/g, '\\"')}")`
+      ? `url("${cardImageUrl(topCard.imageUri || topCard.imageSmallUri).replace(/"/g, '\\"')}")`
       : 'linear-gradient(135deg, #dce4f0, #b7c5d9)';
     pileElement.textContent = '';
   }
@@ -1634,7 +1672,7 @@
   }
 
   function openImageModal(src, alt) {
-    imageModalImage.src = src;
+    imageModalImage.src = cardImageUrl(src);
     imageModalImage.alt = alt || 'Card preview';
     imageModal.hidden = false;
   }
@@ -1935,8 +1973,13 @@
 
   function bindEvents() {
     loadDeckButton.addEventListener('click', () => {
-      loadDeckIntoSession(deckSelect.value);
+      void loadDeckIntoSession(deckSelect.value);
     });
+    deckSelect.addEventListener('change', () => {
+      deckLoadRequestId += 1;
+      setStatus('Choose a deck and click Load.');
+    });
+    refreshDecksButton.addEventListener('click', () => { void refreshDeckCatalog(); });
 
     shuffleButton.addEventListener('click', () => {
       commitMutation(() => {
@@ -2198,29 +2241,30 @@
 
   function initialize() {
     loadDeckCatalog();
-    renderDeckOptions();
-    void refreshDeckCatalogFromCloud();
-
     const restored = loadSession();
     if (!restored) {
       state.touchMoveMode = Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
     }
 
     if (restored) {
-      if (state.deckId) {
-        deckSelect.value = state.deckId;
-      }
       setStatus(`Restored playtest session${state.deckName ? ` for ${state.deckName}` : ''}.`);
     }
 
+    updateDeckCatalog();
+    renderDeckOptions();
     bindEvents();
+    window.addEventListener('commander:auth', (event) => {
+      const next = event.detail?.user || null;
+      if ((next?.username || null) === (user?.username || null) && user !== undefined) return;
+      user = next;
+      deckLoadRequestId += 1;
+      void refreshDeckCatalog();
+    });
     drawBattlefieldCanvas();
     renderAll();
 
     if (!restored) {
-      setStatus(state.deckCatalog.length
-        ? 'Choose a deck and click Load Deck.'
-        : 'No saved decks found yet. Build and save a deck first.');
+      setStatus('Choose a deck and click Load.');
     }
   }
 

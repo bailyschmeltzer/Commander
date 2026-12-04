@@ -28,17 +28,17 @@
 
 .player-stats-table th:nth-child(4),
 .player-stats-table td:nth-child(4) {
-  width: 6%;
+  width: 5%;
 }
 
 .player-stats-table th:nth-child(5),
 .player-stats-table td:nth-child(5) {
-  width: 12%;
+  width: 6%;
 }
 
 .player-stats-table th:nth-child(6),
 .player-stats-table td:nth-child(6) {
-  width: 10%;
+  width: 12%;
 }
 
 .player-stats-table th:nth-child(7),
@@ -48,12 +48,12 @@
 
 .player-stats-table th:nth-child(8),
 .player-stats-table td:nth-child(8) {
-  width: 8%;
+  width: 10%;
 }
 
 .player-stats-table th:nth-child(9),
 .player-stats-table td:nth-child(9) {
-  width: 6%;
+  width: 8%;
 }
 
 .player-stats-table th:nth-child(10),
@@ -63,10 +63,15 @@
 
 .player-stats-table th:nth-child(11),
 .player-stats-table td:nth-child(11) {
-  width: 8%;
+  width: 6%;
 }
 
 .player-stats-table th:nth-child(12),
 .player-stats-table td:nth-child(12) {
+  width: 8%;
+}
+
+.player-stats-table th:nth-child(13),
+.player-stats-table td:nth-child(13) {
   width: 21%;
 }
