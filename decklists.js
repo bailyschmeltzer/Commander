@@ -3,17 +3,19 @@
   const importLocalButton = document.getElementById('deck-library-import-local');
   const importLocalStatus = document.getElementById('deck-library-import-status');
   const playerFilter = document.getElementById('deck-library-player-filter');
+  const commanderFilter = document.getElementById('deck-library-commander-filter');
+  const partnerStatus = document.getElementById('deck-library-partner-status');
   const rotationFilter = document.getElementById('deck-library-rotation-filter');
   const clearFiltersButton = document.getElementById('deck-library-player-filter-clear');
   const tableBody = document.getElementById('deck-library-body');
-  const legacyLinksBody = document.getElementById('legacy-deck-links');
   const columns = 7;
 
   let user;
   let decks = null;
-  let legacyLinks = null;
   let requestId = 0;
   let applyDefaultOwner = false;
+  const linkedCommander = new URLSearchParams(window.location.search).get('commander') || '';
+  if (commanderFilter) commanderFilter.value = linkedCommander;
 
   if (createButton) {
     createButton.disabled = true;
@@ -29,26 +31,6 @@
 
   function showMessage(message) {
     if (tableBody) tableBody.innerHTML = `<tr><td colspan="${columns}">${esc(message)}</td></tr>`;
-  }
-
-  function renderLegacyLinks() {
-    if (!legacyLinksBody) return;
-    if (!legacyLinks?.length) {
-      legacyLinksBody.textContent = 'No legacy deck links.';
-      return;
-    }
-    legacyLinksBody.innerHTML = `<ul>${legacyLinks.map((entry) => {
-      let href;
-      try {
-        const parsed = new URL(entry.url);
-        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') href = parsed.href;
-      } catch (error) {
-        if (!(error instanceof TypeError)) throw error;
-      }
-      const label = `${entry.owner || 'Unknown owner'} — ${entry.commander || 'Unknown commander'}`;
-      const link = href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">Open link</a>` : 'Invalid link';
-      return `<li>${esc(label)}: ${link}</li>`;
-    }).join('')}</ul>`;
   }
 
   function showLoading() {
@@ -90,9 +72,17 @@
     }
     fillOwnerOptions(owners, ownerFilter);
     const status = rotationFilter?.value || 'all';
+    const commander = getIdentityKey(commanderFilter?.value || '');
+    const exactCommander = commander && commander === getIdentityKey(linkedCommander);
+    if (partnerStatus) {
+      partnerStatus.hidden = !commander || !decks.some((deck) => deck.partnerMetadataMissing);
+      partnerStatus.textContent = partnerStatus.hidden ? '' : 'Some partner commanders have not been indexed yet; results may be incomplete.';
+    }
 
     const visible = sortDecks(decks.filter((deck) => (!ownerFilter || deck.owner === ownerFilter)
-      && (status === 'all' || (status === 'active') === deck.inRotation)));
+      && (status === 'all' || (status === 'active') === deck.inRotation)
+      && (!commander || [deck.commander?.name, deck.secondCommanderName]
+        .some((name) => exactCommander ? getIdentityKey(name) === commander : getIdentityKey(name).includes(commander)))));
     updateSortableTableIndicators('decks');
 
     if (!decks.length) {
@@ -100,7 +90,8 @@
       return;
     }
     if (!visible.length) {
-      showMessage(ownerFilter ? 'No built decks found for that player and deck status.'
+      showMessage(commander ? 'No built decks found for that commander and the selected filters.'
+        : ownerFilter ? 'No built decks found for that player and deck status.'
         : status === 'active' ? 'No active decks found.'
           : status === 'inactive' ? 'No inactive decks found.' : 'No built decks found for that filter.');
       return;
@@ -118,7 +109,7 @@
           </span>
         </td>
         <td data-label="Owner">${esc(deck.owner || '—')}</td>
-        <td data-label="Commander">${deck.commander ? buildCommanderTextHtml(deck.commander.name, { colorIdentity: deck.commander.colorIdentity }) : '—'}</td>
+        <td data-label="Commander">${deck.commander ? buildCommanderTextHtml(deck.commander.name, { colorIdentity: deck.commander.colorIdentity }) : '—'}${deck.secondCommanderName ? ` / ${buildCommanderTextHtml(deck.secondCommanderName)}` : ''}</td>
         <td data-label="Power Level">${esc(power)}</td>
         <td data-label="Avg Points/Game">${deck.commander ? formatPointsPerGame(deck.pointsPerGame ?? 0) : '—'}</td>
         <td data-label="Status">${esc(deck.status)}${deck.bannedCount ? `<div class="deck-library-warning-text">${deck.bannedCount} banned</div>` : ''}</td>
@@ -132,9 +123,7 @@
     if (!user) return;
     const currentRequest = ++requestId;
     decks = null;
-    legacyLinks = null;
     showLoading();
-    if (legacyLinksBody) legacyLinksBody.textContent = 'Loading legacy deck links...';
     try {
       const response = await fetch('/api/decks', { credentials: 'same-origin', cache: 'no-store' });
       let body = null;
@@ -147,19 +136,15 @@
       if (response.status === 401) {
         user = null;
         showMessage('Log in to view decks.');
-        if (legacyLinksBody) legacyLinksBody.textContent = 'Log in to view legacy deck links.';
         return;
       }
-      if (!response.ok || !Array.isArray(body?.decks) || !Array.isArray(body?.legacyLinks)) throw new Error(body?.error || 'Decks are unavailable.');
+      if (!response.ok || !Array.isArray(body?.decks)) throw new Error(body?.error || 'Decks are unavailable.');
       decks = body.decks;
-      legacyLinks = body.legacyLinks;
       render();
-      renderLegacyLinks();
     } catch (error) {
       if (currentRequest !== requestId) return;
       const message = error instanceof TypeError ? 'Unable to reach the deck service.' : error.message;
       showMessage(message);
-      if (legacyLinksBody) legacyLinksBody.textContent = message;
     }
   }
 
@@ -232,9 +217,11 @@
     }
   });
   playerFilter?.addEventListener('change', render);
+  commanderFilter?.addEventListener('input', render);
   rotationFilter?.addEventListener('change', render);
   clearFiltersButton?.addEventListener('click', () => {
     if (playerFilter) playerFilter.value = '';
+    if (commanderFilter) commanderFilter.value = '';
     if (rotationFilter) rotationFilter.value = 'all';
     render();
   });
@@ -250,10 +237,10 @@
     if (importLocalButton) importLocalButton.disabled = !user;
     requestId += 1;
     decks = null;
-    applyDefaultOwner = Boolean(user);
+    applyDefaultOwner = Boolean(user) && !commanderFilter?.value;
     if (!user) {
+      if (partnerStatus) partnerStatus.hidden = true;
       showMessage('Log in to view decks.');
-      if (legacyLinksBody) legacyLinksBody.textContent = 'Log in to view legacy deck links.';
       return;
     }
     load();

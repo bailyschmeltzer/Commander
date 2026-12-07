@@ -77,6 +77,10 @@
           <p id="deck-library-import-status" class="status-muted" role="status" aria-live="polite"></p>
           <div class="deck-filter-controls">
             <div class="field">
+              <label for="deck-library-commander-filter">Filter by commander</label>
+              <input id="deck-library-commander-filter" type="search" placeholder="All commanders" />
+            </div>
+            <div class="field">
               <label for="deck-library-player-filter">Filter by player</label>
               <select id="deck-library-player-filter">
                 <option value="">All players</option>
@@ -92,6 +96,7 @@
             </div>
             <button type="button" id="deck-library-player-filter-clear" class="secondary-button">Clear</button>
           </div>
+          <p id="deck-library-partner-status" class="status-muted" role="status" hidden></p>
           <div class="player-table-wrapper">
             <table class="player-table deck-library-table" data-sort-table="decks">
               <thead>
@@ -108,12 +113,6 @@
               <tbody id="deck-library-body"></tbody>
             </table>
           </div>
-        </section>
-
-        <section class="card">
-          <h2>Legacy Deck Links</h2>
-          <p>Links saved in the previous app, including links without a built deck.</p>
-          <div id="legacy-deck-links" role="status" aria-live="polite">Sign in to view legacy deck links.</div>
         </section>
 
         <!-- Shared confirmation modal used by app.js prompts. -->

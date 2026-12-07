@@ -65,6 +65,10 @@ async function writeDeck(db, deck, previousRevision, previousOwner) {
       SELECT ?, ?, ? WHERE ${guard}
       ON CONFLICT(deck_id) DO UPDATE SET revision=excluded.revision, status=excluded.status`)
       .bind(deck.id, revision, deckReadiness(deck, summary), deck.id, revision, deck.ownerUserId),
+    db.prepare(`INSERT INTO deck_partner_commanders (deck_id, revision, commander_name)
+      SELECT ?, ?, ? WHERE ${guard}
+      ON CONFLICT(deck_id) DO UPDATE SET revision=excluded.revision, commander_name=excluded.commander_name`)
+      .bind(deck.id, revision, summary.secondCommanderName, deck.id, revision, deck.ownerUserId),
   ];
   const results = await db.batch(statements);
   if ((results[0].meta?.changes ?? results[0].changes ?? 0) !== 1) {
@@ -113,6 +117,8 @@ export async function deleteDeck(db, username, id, revision) {
     db.prepare(`DELETE FROM deck_detail_chunks WHERE deck_id = ? AND ${guard}
       AND NOT EXISTS (SELECT 1 FROM decks WHERE id = ?)`).bind(id, id, username, revision, id),
     db.prepare(`DELETE FROM deck_readiness WHERE deck_id = ? AND ${guard}
+      AND NOT EXISTS (SELECT 1 FROM decks WHERE id = ?)`).bind(id, id, username, revision, id),
+    db.prepare(`DELETE FROM deck_partner_commanders WHERE deck_id = ? AND ${guard}
       AND NOT EXISTS (SELECT 1 FROM decks WHERE id = ?)`).bind(id, id, username, revision, id),
     db.prepare(`DELETE FROM deck_details WHERE id = ? AND owner_user_id = ? AND revision = ?
       AND NOT EXISTS (SELECT 1 FROM decks WHERE id = ?)`).bind(id, username, revision, id),

@@ -170,3 +170,10 @@ function buildCommanderTextHtml(name, cardOverride = null) {
 
   return buildCommanderDisplayHtml(displayName, escapeHtml(displayName), cardOverride);
 }
+
+function buildCommanderDeckLink(name) {
+  const displayName = String(name || '').trim();
+  if (!displayName) return '—';
+  const query = new URLSearchParams({ commander: displayName });
+  return `<a class="history-drilldown-link" href="decklists.html?${escapeHtml(query)}">${escapeHtml(displayName)}</a>`;
+}
