@@ -411,6 +411,62 @@ function loadPlaytestFunctions(names, globals) {
   return context;
 }
 
+test('playtest spawns cards within the configured battlefield area', () => {
+  const context = loadPlaytestFunctions(['getSpawnCoordinates'], {
+    battlefieldDrop: { getBoundingClientRect: () => ({ left: 10, top: 20, width: 800, height: 600 }) },
+    spawnArea: { getBoundingClientRect: () => ({ left: 110, top: 170, width: 400, height: 200 }) },
+    DEFAULT_CANVAS_WIDTH: 1400, DEFAULT_CANVAS_HEIGHT: 760,
+    Math: { random: () => 0.5, max: Math.max },
+  });
+  const coordinates = context.getSpawnCoordinates();
+  assert.equal(coordinates.x, 525);
+  assert.equal(coordinates.y, 950 / 3);
+});
+
+test('playtest tokens, copies, and emblems remain usable when selected', () => {
+  const state = {
+    selectedCardId: '', inspectedZone: 'graveyard', commanderTaxByName: {},
+    zones: { library: [], hand: [], battlefield: [], graveyard: [], exile: [], command: [] },
+  };
+  const controls = Object.fromEntries([
+    'selectedNameEl', 'viewSelectedButton', 'toggleTapButton', 'toggleFaceButton', 'flipCardButton',
+    'createTokenCopyButton', 'tokenCopyNonlegendaryInput', 'counterAddButton', 'counterRemoveButton',
+    'sendBackButton', 'sendFrontButton', 'zoneToTopButton', 'zoneToBottomButton',
+    'commanderCastButton', 'commanderResetButton', 'commanderTaxEl',
+  ].map((name) => [name, {}]));
+  let nextId = 0;
+  let saved;
+  const context = loadPlaytestFunctions([
+    'normalizeCardInstance', 'findCardLocation', 'getSelectedCard', 'isCommanderLikeCard',
+    'getCommanderTaxKey', 'updateSelectedControls', 'createTokensOnBattlefield',
+    'createTokenCopyOfSelectedCard', 'createEmblemOnBattlefield',
+  ], {
+    state, ...controls,
+    zoneNames: ['library', 'hand', 'battlefield', 'graveyard', 'exile', 'command'],
+    tokenNameInput: { value: 'Test token' }, tokenCountInput: { value: '1' },
+    tokenPowerInput: { value: '2' }, tokenToughnessInput: { value: '2' }, tokenKeywordsInput: { value: '' },
+    emblemNameInput: { value: 'Test emblem' }, emblemTextInput: { value: 'Test ability' },
+    document: { querySelectorAll: () => [] },
+    moveZoneButtons: [], makeId: () => `test-${++nextId}`, getSpawnCoordinates: () => ({ x: 1, y: 1 }),
+    commitMutation(callback) {
+      callback();
+      context.updateSelectedControls();
+      saved = JSON.parse(JSON.stringify(state.zones.battlefield));
+    },
+  });
+  context.createTokensOnBattlefield();
+  assert.equal(saved[0].name, 'Test token');
+  assert.equal(controls.flipCardButton.disabled, true);
+  context.createTokenCopyOfSelectedCard();
+  state.selectedCardId = state.zones.battlefield[1].instanceId;
+  context.updateSelectedControls();
+  assert.equal(saved[1].name, 'Test token');
+  assert.equal(controls.flipCardButton.disabled, true);
+  context.createEmblemOnBattlefield();
+  assert.equal(saved[2].name, 'Test emblem');
+  assert.equal(controls.createTokenCopyButton.disabled, true);
+});
+
 test('playtest touch movement moves selected cards between hand and battlefield', () => {
   const state = {
     touchMoveMode: true, selectedCardId: 'one', inspectedZoneOpen: true,

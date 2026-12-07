@@ -77,6 +77,7 @@
   const zoneToBottomButton = document.getElementById('playtest-zone-to-bottom');
 
   const battlefieldDrop = document.getElementById('playtest-battlefield-drop');
+  const spawnArea = document.getElementById('playtest-spawn-area');
   const battlefieldCanvas = document.getElementById('playtest-battlefield-canvas');
   const battlefieldCardsEl = document.getElementById('playtest-battlefield-cards');
   const handEl = document.getElementById('playtest-hand');
@@ -617,9 +618,12 @@
   }
 
   function getSpawnCoordinates() {
-    const x = 100 + Math.random() * 780;
-    const y = 90 + Math.random() * 260;
-    return { x, y };
+    const battlefield = battlefieldDrop.getBoundingClientRect();
+    const area = spawnArea.getBoundingClientRect();
+    return {
+      x: ((area.left - battlefield.left + Math.random() * area.width) / Math.max(1, battlefield.width)) * DEFAULT_CANVAS_WIDTH,
+      y: ((area.top - battlefield.top + Math.random() * area.height) / Math.max(1, battlefield.height)) * DEFAULT_CANVAS_HEIGHT,
+    };
   }
 
   function getBattlefieldClientMetrics() {
@@ -1785,7 +1789,7 @@
       let newestTokenId = '';
       for (let i = 0; i < amount; i += 1) {
         const spawn = getSpawnCoordinates();
-        const token = {
+        const token = normalizeCardInstance({
           instanceId: makeId(),
           name,
           imageUri: '',
@@ -1805,7 +1809,7 @@
           zone: 'battlefield',
           x: spawn.x,
           y: spawn.y,
-        };
+        });
         state.zones.battlefield.push(token);
         newestTokenId = token.instanceId;
       }
@@ -1833,7 +1837,7 @@
 
     commitMutation(() => {
       const spawn = getSpawnCoordinates();
-      const emblem = {
+      const emblem = normalizeCardInstance({
         instanceId: makeId(),
         name,
         imageUri: '',
@@ -1855,7 +1859,7 @@
         zone: 'battlefield',
         x: spawn.x,
         y: spawn.y,
-      };
+      });
       state.zones.battlefield.push(emblem);
       state.inspectedZoneOpen = false;
       state.selectedCardId = emblem.instanceId;
@@ -1878,7 +1882,7 @@
 
     commitMutation(() => {
       const spawn = getSpawnCoordinates();
-      state.zones.battlefield.push({
+      state.zones.battlefield.push(normalizeCardInstance({
         instanceId: makeId(),
         name: card.name,
         imageUri: card.imageUri,
@@ -1898,7 +1902,7 @@
         zone: 'battlefield',
         x: spawn.x,
         y: spawn.y,
-      });
+      }));
     }, `Created ${isNonlegendary ? 'a nonlegendary ' : 'a '}token copy of ${card.name}.`, 'Copy Token');
 
     tokenCopyNonlegendaryInput.checked = false;

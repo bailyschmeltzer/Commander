@@ -534,6 +534,46 @@ test('game history API requires an authenticated session', async () => {
   assert.equal(rankings.players[0].rank, 1);
 });
 
+test('only administrators can delete a saved game', async () => {
+  const { createHmac } = require('node:crypto');
+  const { default: worker } = await import('./auth-worker.mjs');
+  const { buildGameRecord } = await import('./games-service.mjs');
+  const db = database();
+  seed(db, buildGameRecord, games.slice(0, 1));
+  const salt = Buffer.alloc(16, 7);
+  const password = 'private-test-password-only';
+  const verifier = createHmac('sha256', salt).update('commander-admin-password-v1\0').update(password).digest('base64url');
+  const env = {
+    SESSION_SECRET: 'test-secret-with-more-than-thirty-two-bytes',
+    AUTH_PLAYERS_BASE64: Buffer.from(JSON.stringify([
+      { username: 'alex', displayName: 'Alex' },
+      { username: 'baily', displayName: 'Admin' },
+    ])).toString('base64url'),
+    ADMIN_PASSWORD_SALT: salt.toString('base64url'),
+    ADMIN_PASSWORD_VERIFIER: `fast1:${verifier}`,
+    AUDIT_DB: db, GAMES_DB: db, ASSETS: { fetch: async () => new Response('asset') },
+    LOGIN_RATE_LIMITER: { limit: async () => ({ success: true }) },
+  };
+  const call = (path, init) => worker.fetch(new Request(`https://example.test${path}`, init), env);
+  const login = (username, loginPassword) => call('/api/auth/login', {
+    method: 'POST',
+    headers: { Origin: 'https://example.test', 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.1' },
+    body: JSON.stringify({ username, password: loginPassword }),
+  });
+  const playerCookie = await finishLogin(call, await login('alex', 'commander-alex'));
+  const adminLogin = await login('baily', password);
+  assert.equal(adminLogin.status, 200);
+  const adminCookie = adminLogin.headers.get('Set-Cookie').split(';')[0];
+  const remove = (headers) => call('/api/games?id=one', { method: 'DELETE', headers });
+  assert.equal((await remove({ Origin: 'https://example.test' })).status, 403);
+  assert.equal((await remove({ Origin: 'https://example.test', Cookie: playerCookie })).status, 403);
+  assert.equal((await remove({ Origin: 'https://other.test', Cookie: adminCookie })).status, 403);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM games WHERE id = ?').get('one').count, 1);
+  assert.equal((await remove({ Origin: 'https://example.test', Cookie: adminCookie })).status, 200);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM games WHERE id = ?').get('one').count, 0);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM game_participants WHERE game_id = ?').get('one').count, 0);
+});
+
 test('rankings rate players, order streaks, and canonicalize commanders on the server', async () => {
   const { buildGameRecord } = await import('./games-service.mjs');
   const { listRankings } = await import('./rankings-service.mjs');

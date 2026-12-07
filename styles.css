@@ -2107,6 +2107,12 @@ body.is-resizing-table-column * {
 
 /* Read-only data tables size every column to its content on desktop; the wrapper scrolls if the table is wider. */
 @media (min-width: 901px) {
+  .page-rankings main,
+  .page-player-stats main,
+  .page-commander-stats main {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .rankings-table,
   .player-stats-table,
   .commander-stats-table,

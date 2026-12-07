@@ -18,6 +18,10 @@
   margin: 0 0 12px;
 }
 
+.rankings-split-grid > div {
+  min-width: 0;
+}
+
 .page-rankings .rankings-table {
   table-layout: auto;
 }
