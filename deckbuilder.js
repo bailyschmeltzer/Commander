@@ -62,42 +62,6 @@
     return task;
   }
 
-  function linkDeckListToDeck(deck) {
-    const commanderKey = getCommanderEquivalenceKey({
-      name: deck?.commander?.name || '',
-      oracleId: deck?.commander?.oracleId || '',
-    });
-    if (!commanderKey) {
-      return;
-    }
-    deckBuilderCommanderPrefill = '';
-    void warmDeckBuilderBasicLandCache();
-
-    const deckLists = loadDeckLists().map(normalizeDeckListEntry).filter(Boolean);
-    let changed = false;
-    const linkedDeckLists = deckLists.map((entry) => {
-      const entryCommanderKey = getCommanderEquivalenceKey({
-        name: entry.commander,
-        oracleId: entry.commanderOracleId,
-      });
-      if (entryCommanderKey !== commanderKey) {
-        return entry;
-      }
-      if (entry.deckId === deck.id) {
-        return entry;
-      }
-      changed = true;
-      return {
-        ...entry,
-        deckId: deck.id,
-      };
-    });
-
-    if (changed) {
-      saveDeckLists(linkedDeckLists);
-    }
-  }
-
   function applyDeckOwnership(nextDeck) {
     const normalizedDeck = normalizeDeckRecord(nextDeck);
     if (!normalizedDeck) {
@@ -109,24 +73,10 @@
 
   function isDeckUsedInGame(deck) {
     if (!deck?.id) return false;
-    const deckOracleId = String(deck.commander?.oracleId || '').trim().toLowerCase();
     const deckNameKey = getIdentityKey(deck.commander?.name || '');
     const ownerKey = getIdentityKey(deck.owner || '');
     if (!deckNameKey) return false;
 
-    const commanderMatchesDl = (dl) => {
-      const dlOracleId = String(dl.commanderOracleId || '').trim().toLowerCase();
-      const dlNameKey = getIdentityKey(dl.commander || '');
-      return (deckOracleId && dlOracleId && deckOracleId === dlOracleId)
-        || (deckNameKey && dlNameKey && deckNameKey === dlNameKey);
-    };
-
-    // Check deckLists (games registered with a deck URL)
-    if (loadDeckLists().some((dl) => commanderMatchesDl(dl) && (!ownerKey || getIdentityKey(dl.owner || '') === ownerKey))) {
-      return true;
-    }
-
-    // Check game rows (games registered without a deck URL)
     return loadGames().some((game) =>
       getGameRows(game).some((row) => {
         const rowNameKey = getIdentityKey(row.commander || '');

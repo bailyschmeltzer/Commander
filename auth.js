@@ -7,7 +7,9 @@
     panel = document.createElement('div');
     panel.className = 'sync-panel auth-standalone';
     panel.innerHTML = '<div class="sync-row"><input id="sync-user" type="text" placeholder="First name" autocomplete="username"><input id="sync-token" type="password" placeholder="Password" autocomplete="current-password"><button type="button" id="sync-connect">Log in</button><button type="button" id="sync-disconnect">Log out</button></div>';
-    header.appendChild(panel);
+    const navigation = header.querySelector('.page-switch');
+    if (navigation?.parentElement === header) header.insertBefore(panel, navigation);
+    else header.appendChild(panel);
   }
   const username = panel.querySelector('#sync-user');
   const password = panel.querySelector('#sync-token');

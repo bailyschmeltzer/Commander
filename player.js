@@ -64,13 +64,13 @@
           <td>${row.draws}</td>
           <td>${percent(row.winRate)}</td>
           <td>${row.firstBloods}</td>
-          <td>${historyLink(row.favoriteCommander, { commander: row.favoriteCommander })}</td>
+          <td>${buildCommanderDeckLink(row.favoriteCommander)}</td>
           <td>${esc(row.nemesis) || '—'}</td>
           <td>${esc(row.victim) || '—'}</td>
           <td>${row.kills}</td>
           <td>${row.killsPerGame.toFixed(1)}</td>
           <td>${row.avgWinTurn ? row.avgWinTurn.toFixed(2) : '—'}</td>
-          <td>${row.bestDeck ? `${historyLink(row.bestDeck.commander, { commander: row.bestDeck.commander })} (${percent(row.bestDeck.winRate)} from ${row.bestDeck.games})` : '—'}</td>
+          <td>${row.bestDeck ? `${buildCommanderDeckLink(row.bestDeck.commander)} (${percent(row.bestDeck.winRate)} from ${row.bestDeck.games})` : '—'}</td>
         </tr>`).join('');
     updateSortableTableIndicators('playerStats');
   }

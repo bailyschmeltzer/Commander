@@ -172,7 +172,7 @@
         <td>${entry.kills}</td>
         <td>${entry.firstBloods}</td>
         <td>${avgPlace(entry.avgPlace)}</td>
-        <td>${historyLink(entry.favoriteCommander, { commander: entry.favoriteCommander })}</td>
+        <td>${buildCommanderDeckLink(entry.favoriteCommander)}</td>
         <td><span class="form-dots">${entry.form.map((result) => `<span class="form-dot form-dot--${result === 'W' ? 'win' : result === 'D' ? 'draw' : 'loss'}" title="${result === 'W' ? 'Win' : result === 'D' ? 'Draw' : 'Loss'}">${result}</span>`).join('')}</span></td>
       </tr>`).join('');
   }
@@ -220,7 +220,7 @@
       .map((entry) => trendRow(entry, historyLink(entry.name, { player: entry.name }))).join('')
       || '<tr><td colspan="7">No recent player trend data yet.</td></tr>';
     recentCommanderBody.innerHTML = sortRows(recentCommanders, 'recentCommanderTrends', 'points', true, trendValue, fallbackOrder)
-      .map((entry) => trendRow(entry, historyLink(entry.name, { commander: entry.name }))).join('')
+      .map((entry) => trendRow(entry, buildCommanderDeckLink(entry.name))).join('')
       || '<tr><td colspan="7">No recent commander trend data yet.</td></tr>';
   }
 
@@ -262,7 +262,7 @@
       .map((entry) => streakRow(entry, historyLink(entry.name, { player: entry.name }))).join('')
       || '<tr><td colspan="6">No player streaks available yet.</td></tr>';
     commanderStreaksBody.innerHTML = sortRows(commanderStreaks, 'commanderStreaks', 'currentWins', true, streakValue, byName)
-      .map((entry) => streakRow(entry, historyLink(entry.name, { commander: entry.name }))).join('')
+      .map((entry) => streakRow(entry, buildCommanderDeckLink(entry.name))).join('')
       || '<tr><td colspan="6">No commander streaks available yet.</td></tr>';
   }
 

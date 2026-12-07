@@ -43,15 +43,6 @@ CREATE TABLE IF NOT EXISTS decks (
   banned_count INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS legacy_deck_links (
-  id TEXT PRIMARY KEY,
-  owner TEXT NOT NULL,
-  commander TEXT NOT NULL,
-  commander_oracle_id TEXT NOT NULL,
-  deck_id TEXT NOT NULL,
-  url TEXT NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS deck_details (
   id TEXT PRIMARY KEY,
   owner_user_id TEXT NOT NULL,
@@ -70,6 +61,12 @@ CREATE TABLE IF NOT EXISTS deck_readiness (
   deck_id TEXT PRIMARY KEY,
   revision TEXT NOT NULL,
   status TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS deck_partner_commanders (
+  deck_id TEXT PRIMARY KEY,
+  revision TEXT NOT NULL,
+  commander_name TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS records (

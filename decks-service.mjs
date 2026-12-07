@@ -77,6 +77,7 @@ export function buildDeckRecord(raw) {
     name: text(raw.name) || 'Untitled Deck',
     owner: text(raw.owner),
     commanderName: commander ? text(commander.name) : '',
+    secondCommanderName: secondCommander ? text(secondCommander.name) : '',
     commanderOracleId: commander ? text(commander.oracleId).toLowerCase() : '',
     colorIdentity: COLOR_ORDER.filter((color) => identity.has(color)),
     powerLevel: Number.isFinite(power) && raw.powerLevel !== null && raw.powerLevel !== '' ? Math.min(10, Math.max(0, Math.round(power * 10) / 10)) : null,
@@ -110,13 +111,13 @@ export function deckReadiness(deck, summary = buildDeckRecord(deck)) {
 }
 
 export async function listDecks(db) {
-  const [deckRows, gameRows, linkRows] = await Promise.all([
+  const [deckRows, gameRows] = await Promise.all([
     db.prepare(`SELECT s.id, s.name, s.owner, s.commander_name, s.color_identity, s.power_level, s.in_rotation, s.updated_at,
-      s.commander_count, s.total_cards, s.duplicate_count, s.banned_count, r.status
+      s.commander_count, s.total_cards, s.duplicate_count, s.banned_count, r.status, p.commander_name AS second_commander_name
       FROM decks s LEFT JOIN deck_details d ON d.id = s.id
-      LEFT JOIN deck_readiness r ON r.deck_id = s.id AND r.revision = d.revision ORDER BY s.id`).all(),
+      LEFT JOIN deck_readiness r ON r.deck_id = s.id AND r.revision = d.revision
+      LEFT JOIN deck_partner_commanders p ON p.deck_id = s.id AND p.revision = d.revision ORDER BY s.id`).all(),
     db.prepare('SELECT raw FROM games ORDER BY date, id').all(),
-    db.prepare('SELECT id, owner, commander, commander_oracle_id, deck_id, url FROM legacy_deck_links ORDER BY owner, commander, id').all(),
   ]);
   const pointsByCommander = new Map(computeRankings(gameRows.results.map((row) => JSON.parse(row.raw)).filter(Boolean))
     .commanders.map((entry) => [identityKey(entry.name), entry.pointsPerGame]));
@@ -131,19 +132,13 @@ export async function listDecks(db) {
     return name ? name[0].toUpperCase() + name.slice(1) : name;
   };
   return {
-    legacyLinks: linkRows.results.map((row) => ({
-      id: row.id,
-      owner: row.owner,
-      commander: row.commander,
-      commanderOracleId: row.commander_oracle_id,
-      deckId: row.deck_id,
-      url: row.url,
-    })),
     decks: deckRows.results.map((row) => ({
         id: row.id,
         name: row.name,
         owner: displayOwner(row.owner),
         commander: row.commander_name ? { name: row.commander_name, colorIdentity: JSON.parse(row.color_identity) } : null,
+        secondCommanderName: row.second_commander_name,
+        partnerMetadataMissing: row.commander_count > 1 && row.second_commander_name === null,
         powerLevel: row.power_level,
         inRotation: Boolean(row.in_rotation),
         updatedAt: row.updated_at,

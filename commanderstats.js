@@ -283,11 +283,7 @@
   let requestId = 0;
 
   function commanderLabel(commander) {
-    try {
-      return buildDeckListLinkOrText(commander);
-    } catch (error) {
-      return escapeHtml(commander);
-    }
+    return buildCommanderDisplayHtml(commander, buildCommanderDeckLink(commander));
   }
 
   function renderMessage(message) {

@@ -87,25 +87,6 @@ async function main() {
     restoredDecks += 1;
   });
 
-  if (snapshot.deckLists != null && !Array.isArray(snapshot.deckLists)) throw new Error('Backup deck links must be an array.');
-  const linkIds = new Set();
-  for (const link of snapshot.deckLists || []) {
-    if (!link || typeof link.id !== 'string' || !link.id || linkIds.has(link.id)
-      || typeof link.url !== 'string' || !link.url) throw new Error('Backup contains an invalid or duplicate deck link.');
-    let url;
-    try {
-      url = new URL(link.url);
-    } catch (error) {
-      if (error instanceof TypeError) throw new Error('Backup contains an invalid deck link URL.');
-      throw error;
-    }
-    if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Backup contains an unsupported deck link URL.');
-    linkIds.add(link.id);
-    statements.push(`INSERT OR IGNORE INTO legacy_deck_links (id, owner, commander, commander_oracle_id, deck_id, url) VALUES (${[
-      link.id, link.owner || '', link.commander || '', link.commanderOracleId || '', link.deckId || '', link.url,
-    ].map(quote).join(', ')});`);
-  }
-
   if (snapshot.records != null && !Array.isArray(snapshot.records)) throw new Error('Backup records must be an array.');
   const { RECORD_DEFINITIONS } = await import(pathToFileURL(path.join(root, 'records-service.mjs')).href);
   const recordIds = new Set();

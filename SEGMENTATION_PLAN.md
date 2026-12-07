@@ -10,9 +10,9 @@ import; it keeps browser copies and skips server IDs and conflicting local
 copies. Administrators can assign a new deck to a configured player or transfer
 an existing deck's ownership after saving pending edits. Other editing remains
 owner-only; administrators can assign ownerless decks. Performance is commander-wide.
-The local backup seed also restores manual Pod Records and legacy deck links.
-Legacy links, including links without a matching built deck, appear read-only
-on the Deck Library page; their browser copies and the backup are preserved.
+The local backup seed also restores manual Pod Records. The Deck Library no
+longer displays legacy external deck links; existing stored links and backups
+are not deleted.
 The library reads a compact readiness status saved with each deck revision; it
 does not load full deck records for the listing. The status checks card count,
 duplicates, banned cards, stored Commander legality and color identity. Cards
@@ -29,6 +29,23 @@ missing or invalid records remain unavailable. For production, apply the
 schema and run `npm run decks:backfill -- --remote --config wrangler.production.jsonc`
 only after explicitly authorizing those remote changes. Until backfilled, decks
 that otherwise look ready show validation unavailable.
+Commander links open the Deck Library filtered across all owners, including
+partner commanders. Existing databases must first apply the additive
+`migrations/deck-partner-commanders.sql`, then run `npm run decks:backfill`
+using the appropriate explicitly authorized target. Until backfilled, the
+library warns that partner search results may be incomplete. The backfill also
+recalculates readiness. These steps do not delete the old legacy-link table.
+Apply the schema before deploying the Worker, then run the revision-guarded
+backfill after the new Worker is serving all traffic:
+
+```
+npx wrangler d1 execute GAMES_DB --remote --config wrangler.production.jsonc --file migrations\deck-partner-commanders.sql
+npm run decks:backfill -- --remote --config wrangler.production.jsonc
+```
+
+Check the reported updated, unavailable, and changed counts. Rerun if decks
+changed during the operation; unavailable decks need investigation. These
+commands change production data and require explicit authorization.
 For local previews, card images use the existing Cloudflare image proxy; deployed
 Workers fetch the same Scryfall images directly. The shared card image helper
 handles direct, legacy proxy, and already-proxied Scryfall URLs across the deck

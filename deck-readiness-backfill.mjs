@@ -39,12 +39,22 @@ export async function backfillDeckReadiness(db) {
         SELECT ?, ?, ? WHERE ${guard} AND EXISTS (SELECT 1 FROM decks WHERE id = ?)
         ON CONFLICT(deck_id) DO UPDATE SET revision=excluded.revision, status=excluded.status`)
         .bind(first.id, first.revision, status, first.id, first.revision, first.owner_user_id, first.chunk_count, first.id));
-      operations.push({ index: statements.length - 1, unavailable: Boolean(decoded.error) });
+      const operation = { index: statements.length - 1, unavailable: Boolean(decoded.error), partnerIndex: null };
+      operations.push(operation);
+      if (summary) {
+        statements.push(db.prepare(`INSERT INTO deck_partner_commanders (deck_id, revision, commander_name)
+          SELECT ?, ?, ? WHERE ${guard} AND EXISTS (SELECT 1 FROM decks WHERE id = ?)
+          ON CONFLICT(deck_id) DO UPDATE SET revision=excluded.revision, commander_name=excluded.commander_name`)
+          .bind(first.id, first.revision, summary.secondCommanderName, first.id, first.revision,
+            first.owner_user_id, first.chunk_count, first.id));
+        operation.partnerIndex = statements.length - 1;
+      }
     }
     if (statements.length) {
       const results = await db.batch(statements);
-      operations.forEach(({ index, unavailable }) => {
-        if ((results[index].meta?.changes ?? results[index].changes ?? 0) !== 1) counts.changed += 1;
+      operations.forEach(({ index, unavailable, partnerIndex }) => {
+        const changes = (result) => result.meta?.changes ?? result.changes ?? 0;
+        if (changes(results[index]) !== 1 || (partnerIndex !== null && changes(results[partnerIndex]) !== 1)) counts.changed += 1;
         else if (unavailable) counts.unavailable += 1;
         else counts.updated += 1;
       });

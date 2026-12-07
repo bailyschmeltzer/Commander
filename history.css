@@ -29,8 +29,19 @@
   margin-bottom: 12px;
 }
 
-.history-item-actions button {
+.history-item-actions button,
+.history-item-actions a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   margin-top: 0;
+  text-decoration: none;
+}
+
+.history-item-actions a {
+  border-radius: 8px;
+  padding: 12px 18px;
+  font: inherit;
 }
 
 .history-item-actions .history-delete-button {
@@ -152,7 +163,8 @@
     grid-template-columns: 1fr;
   }
 
-  .history-item-actions button {
+  .history-item-actions button,
+  .history-item-actions a {
     width: 100%;
   }
 }

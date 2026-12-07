@@ -340,7 +340,7 @@ const games = [
   { id: 'bad id', date: '2026-03-05' },
 ];
 
-test('backup import preserves legacy links and manual records without overwriting existing entries', () => {
+test('backup import preserves manual records without overwriting existing entries', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'commander-seed-test-'));
   const persist = path.join(directory, 'd1');
   const snapshotFile = path.join(directory, 'backup.json');
@@ -369,8 +369,6 @@ test('backup import preserves legacy links and manual records without overwritin
     assert.ok(databaseFile);
     const db = new DatabaseSync(path.join(dbDirectory, databaseFile));
     try {
-      assert.deepEqual({ ...db.prepare('SELECT owner, commander, deck_id, url FROM legacy_deck_links WHERE id = ?').get('link-1') },
-        { owner: 'Alex', commander: 'Atraxa', deck_id: '', url: 'https://example.test/deck' });
       assert.deepEqual({ ...db.prepare('SELECT value, holder, notes FROM records WHERE id = ?').get('highest-life-total') },
         { value: '42', holder: 'Alex', notes: 'Manual' });
       assert.equal(db.prepare('SELECT value FROM records WHERE id = ?').get('custom-1').value, '3');
@@ -380,13 +378,9 @@ test('backup import preserves legacy links and manual records without overwritin
       db.close();
     }
     run(seedArgs);
-    snapshot.deckLists.push({ ...snapshot.deckLists[0] });
-    fs.writeFileSync(snapshotFile, JSON.stringify(snapshot));
-    assert.throws(() => run(seedArgs), /Command failed/);
     const verified = new DatabaseSync(path.join(dbDirectory, databaseFile));
     try {
       assert.equal(verified.prepare('SELECT value FROM records WHERE id = ?').get('custom-1').value, '99');
-      assert.equal(verified.prepare('SELECT COUNT(*) AS n FROM legacy_deck_links').get().n, 1);
     } finally {
       verified.close();
     }
@@ -553,22 +547,13 @@ test('deck library summarizes validation and commander form on the server', asyn
     deck.id, deck.name, deck.owner, deck.commanderName, deck.commanderOracleId, JSON.stringify(deck.colorIdentity),
     deck.powerLevel, 0, deck.updatedAt, deck.commanderCount, deck.totalCards, deck.duplicateCount, deck.bannedCount,
   );
-  db.sqlite.prepare('INSERT INTO legacy_deck_links VALUES (?, ?, ?, ?, ?, ?)').run(
-    'legacy-1', 'Alex', 'Atraxa', 'oracle-1', 'd1', 'https://example.test/deck',
-  );
-  db.sqlite.prepare('INSERT INTO legacy_deck_links VALUES (?, ?, ?, ?, ?, ?)').run(
-    'legacy-2', 'Blair', 'Other', '', '', 'https://example.test/unlinked',
-  );
   const result = await listDecks(db);
   const [listed] = result.decks;
   assert.equal(listed.status, '5/100 cards');
   assert.equal(listed.inRotation, false);
   assert.equal(typeof listed.pointsPerGame, 'number');
   assert.equal(listed.raw, undefined);
-  assert.deepEqual(result.legacyLinks.map(({ id, deckId, url }) => ({ id, deckId, url })), [
-    { id: 'legacy-1', deckId: 'd1', url: 'https://example.test/deck' },
-    { id: 'legacy-2', deckId: '', url: 'https://example.test/unlinked' },
-  ]);
+  assert.equal(Object.hasOwn(result, 'legacyLinks'), false);
 });
 
 test('deck library readiness checks complete records, banned cards and partner color identities', async () => {
@@ -606,6 +591,8 @@ test('deck library readiness checks complete records, banned cards and partner c
   };
   assert.equal((await listDecks(noChunkReads)).decks.find((item) => item.id === 'ready').status, 'Ready');
   db.sqlite.prepare('UPDATE decks SET color_identity = ? WHERE id = ?').run('["W","B"]', 'extort');
+  db.sqlite.prepare('DELETE FROM deck_partner_commanders WHERE deck_id = ?').run('partners');
+  assert.equal((await listDecks(db)).decks.find((item) => item.id === 'partners').partnerMetadataMissing, true);
   db.sqlite.prepare('UPDATE deck_details SET chunk_count = chunk_count + 1 WHERE id = ?').run('incomplete');
   db.sqlite.prepare('UPDATE deck_detail_chunks SET data = ? WHERE deck_id = ? AND position = 0').run('{', 'invalid');
   db.sqlite.prepare('DELETE FROM deck_detail_chunks WHERE deck_id = ?').run('missing');
@@ -614,6 +601,8 @@ test('deck library readiness checks complete records, banned cards and partner c
   assert.equal(backfill.unavailable, 3);
   assert.equal(backfill.changed, 0);
   const listed = (await listDecks(db)).decks;
+  assert.equal(listed.find((item) => item.id === 'partners').secondCommanderName, 'Partner');
+  assert.equal(listed.find((item) => item.id === 'partners').partnerMetadataMissing, false);
   assert.deepEqual(listed.find((item) => item.id === 'extort').commander.colorIdentity, ['B']);
   const statuses = Object.fromEntries(listed.map(({ id, status }) => [id, status]));
   assert.deepEqual(statuses, {
@@ -634,6 +623,7 @@ test('deck readiness follows saved revisions and stale edits cannot replace it',
     secondCommander: null, cards: Array(99).fill({ name: 'Plains', isCommanderLegal: true }), maybeboard: [], tokens: [],
   };
   const first = await saveDeck(db, player, { deck, revision: null });
+  assert.equal((await listDecks(db)).decks[0].secondCommanderName, '');
   assert.equal((await listDecks(db)).decks[0].status, 'Ready');
   const changedDeck = { ...deck, cards: [{ name: 'Un-card', isCommanderLegal: false }, ...deck.cards.slice(1)] };
   const second = await saveDeck(db, player, { deck: changedDeck, revision: first.revision });
@@ -643,6 +633,34 @@ test('deck readiness follows saved revisions and stale edits cannot replace it',
   assert.equal((await listDecks(db)).decks[0].status, 'Validation unavailable');
   assert.equal((await deleteDeck(db, player.username, deck.id, second.revision)).ok, true);
   assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM deck_readiness').get().count, 0);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM deck_partner_commanders').get().count, 0);
+});
+
+test('partner commander migration backfills existing decks without reading chunks during listing', async () => {
+  const { saveDeck } = await import('./deck-storage-service.mjs');
+  const { listDecks } = await import('./decks-service.mjs');
+  const { backfillDeckReadiness } = await import('./deck-readiness-backfill.mjs');
+  const db = database();
+  const deck = {
+    id: 'partner-deck', name: 'Partners', ownerUserId: 'alex',
+    commander: { name: 'First', isCommanderLegal: true },
+    secondCommander: { name: 'Second', isCommanderLegal: true },
+    cards: Array(98).fill({ name: 'Plains', isCommanderLegal: true }), maybeboard: [], tokens: [],
+  };
+  await saveDeck(db, { username: 'alex', displayName: 'Alex' }, { deck, revision: null });
+  db.sqlite.exec('DROP TABLE deck_partner_commanders');
+  const migration = fs.readFileSync(path.join(__dirname, 'migrations', 'deck-partner-commanders.sql'), 'utf8');
+  db.sqlite.exec(migration);
+  db.sqlite.exec(migration);
+  assert.equal((await listDecks(db)).decks[0].partnerMetadataMissing, true);
+  assert.deepEqual(await backfillDeckReadiness(db), { updated: 1, unavailable: 0, changed: 0 });
+  const listingDb = { prepare(sql) {
+    assert.doesNotMatch(sql, /deck_detail_chunks/i);
+    return db.prepare(sql);
+  } };
+  const [listed] = (await listDecks(listingDb)).decks;
+  assert.equal(listed.secondCommanderName, 'Second');
+  assert.equal(listed.partnerMetadataMissing, false);
 });
 
 test('readiness backfill preserves a concurrent edit and handles multi-page decks', async () => {
@@ -658,6 +676,7 @@ test('readiness backfill preserves a concurrent edit and handles multi-page deck
   };
   const original = await saveDeck(db, player, { deck, revision: null });
   db.sqlite.prepare('DELETE FROM deck_readiness WHERE deck_id = ?').run(deck.id);
+  db.sqlite.prepare('DELETE FROM deck_partner_commanders WHERE deck_id = ?').run(deck.id);
   assert.equal((await listDecks(db)).decks[0].status, 'Validation unavailable');
   assert.deepEqual(await backfillDeckReadiness(db), { updated: 1, unavailable: 0, changed: 0 });
   assert.equal((await listDecks(db)).decks[0].status, 'Ready');
@@ -665,12 +684,14 @@ test('readiness backfill preserves a concurrent edit and handles multi-page deck
   const originalBatch = db.batch.bind(db);
   db.batch = async (statements) => {
     db.batch = originalBatch;
-    const changedDeck = { ...deck, cards: [{ name: 'Un-card', isCommanderLegal: false }, ...deck.cards.slice(1)] };
+    const changedDeck = { ...deck, secondCommander: { name: 'New partner', isCommanderLegal: true },
+      cards: [{ name: 'Un-card', isCommanderLegal: false }, ...deck.cards.slice(2)] };
     assert.ok((await saveDeck(db, player, { deck: changedDeck, revision: original.revision })).revision);
     return originalBatch(statements);
   };
   assert.deepEqual(await backfillDeckReadiness(db), { updated: 0, unavailable: 0, changed: 1 });
   assert.equal((await listDecks(db)).decks[0].status, 'Legality needs review');
+  assert.equal((await listDecks(db)).decks[0].secondCommanderName, 'New partner');
 });
 
 test('player stats aggregate wins, kills, first bloods, and rivalries on the server', async () => {

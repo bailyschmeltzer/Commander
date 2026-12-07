@@ -1,4 +1,6 @@
-Add tie option in the tracker (we make this within the menu as it is TECHNICALLY not a thing, but we can use depending on the situation) and account for this is stats and tracking
-
-Consider finding a way to add deck suggestions based on the commander, curve, land count, etc? Likely would need to be some sort of ai, but we can discuss
-
+Fix formatting of the draft/prerelease page for mobile
+Fix mobile table of player stats to match commander stats
+Fix mobile playtester formatting and controls
+Setup deck recommendations to be able to search for suggestions based on the commander, keyword/ability, or subtype- dinosaur or cats
+    for example, if i want to see a list of cards for Zhulodok, Void Gorger, i should see common cards that are played with him. Or if i want a card that does blink/flicker, or a Dinosaur that has an ETB effect. 
+    

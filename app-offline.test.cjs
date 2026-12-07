@@ -98,36 +98,77 @@ test('deck validation excludes banned, illegal and unverified cards and ignores 
   assert.equal(context.getDeckValidationSummary(deck).colorViolations.length, 1);
 });
 
-test('legacy deck links remain visible without built decks and reject unsafe URLs', async () => {
+test('commander links filter both commanders without defaulting to the current player', async () => {
   const table = { innerHTML: '' };
-  const links = { innerHTML: '', textContent: '' };
+  const commander = { value: '', addEventListener(name, fn) { this[name] = fn; } };
+  const owner = { value: '', innerHTML: '', addEventListener() {} };
+  const partnerStatus = { hidden: true, textContent: '' };
+  const clear = { addEventListener(name, fn) { this[name] = fn; } };
   const listeners = {};
+  const name = 'Partner & Co';
   const context = vm.createContext({
-    URL, TypeError,
+    URLSearchParams, TypeError,
     document: {
-      getElementById: (id) => ({ 'deck-library-body': table, 'legacy-deck-links': links }[id] || null),
+      getElementById: (id) => ({
+        'deck-library-body': table, 'deck-library-commander-filter': commander,
+        'deck-library-player-filter': owner, 'deck-library-partner-status': partnerStatus,
+        'deck-library-player-filter-clear': clear,
+      }[id] || null),
     },
-    window: { addEventListener: (name, listener) => { listeners[name] = listener; } },
+    window: {
+      location: { search: `?commander=${encodeURIComponent(name)}` },
+      addEventListener: (name, listener) => { listeners[name] = listener; },
+    },
     fetch: async () => ({
       ok: true,
-      json: async () => ({ decks: [], legacyLinks: [
-        { owner: '<Alex>', commander: 'Atraxa', url: 'https://example.test/deck' },
-        { owner: 'Blair', commander: 'Unsafe', url: 'javascript:alert(1)' },
+      json: async () => ({ decks: [
+        { id: 'one', name: 'Primary match', owner: 'Blair', commander: { name }, inRotation: true },
+        { id: 'two', name: 'Partner match', owner: 'Casey', commander: { name: 'Other' }, secondCommanderName: name, inRotation: true },
+        { id: 'three', name: 'Not a match', owner: 'Alex', commander: { name: `${name} Extra` }, inRotation: true },
+        { id: 'four', name: 'Unknown partner', owner: 'Alex', commander: { name: 'Other' }, partnerMetadataMissing: true, inRotation: true },
       ] }),
     }),
-    getTableSort: () => ({}),
+    getIdentityKey: (value) => String(value || '').trim().toLowerCase(),
+    getTableSort: () => ({ column: 'name', descending: false }),
+    compareTextValues: (a, b) => String(a || '').localeCompare(String(b || '')),
+    finalizeSortResult: (value) => value,
+    buildCommanderTextHtml: (value) => value,
+    getDeckBuilderHref: (id) => `deckbuilder.html?deckId=${id}`,
+    formatPointsPerGame: () => '0',
+    applyResponsiveTableLabels() {},
     updateSortableTableIndicators() {},
   });
   vm.runInContext(fs.readFileSync(`${__dirname}\\decklists.js`, 'utf8'), context);
   listeners['commander:auth']({ detail: { user: { username: 'alex' } } });
   await new Promise((resolve) => setImmediate(resolve));
-  assert.match(table.innerHTML, /No built decks yet/);
-  assert.match(links.innerHTML, /&lt;Alex&gt;/);
-  assert.match(links.innerHTML, /href="https:\/\/example\.test\/deck"/);
-  assert.match(links.innerHTML, /Invalid link/);
-  assert.doesNotMatch(links.innerHTML, /javascript:/);
-  context.window.CommanderDeckLibrary.render();
-  assert.match(links.innerHTML, /example\.test\/deck/);
+  assert.equal(commander.value, name);
+  assert.equal(owner.value, '');
+  assert.match(table.innerHTML, /Primary match/);
+  assert.match(table.innerHTML, /Partner match/);
+  assert.doesNotMatch(table.innerHTML, /Not a match/);
+  assert.equal(partnerStatus.hidden, false);
+  commander.value = 'missing';
+  commander.input();
+  assert.match(table.innerHTML, /No built decks found for that commander/);
+  clear.click();
+  assert.equal(commander.value, '');
+  assert.match(table.innerHTML, /Not a match/);
+  assert.equal(partnerStatus.hidden, true);
+});
+
+test('commander deck links escape labels and preserve special characters', () => {
+  const source = fs.readFileSync(`${__dirname}\\shared-page-ui.js`, 'utf8');
+  const declaration = source.match(/^function buildCommanderDeckLink\([^)]*\) \{[\s\S]*?^\}/m);
+  assert.ok(declaration);
+  const context = vm.createContext({
+    URLSearchParams,
+    escapeHtml: (value) => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+  });
+  vm.runInContext(declaration[0], context);
+  const link = context.buildCommanderDeckLink('A & <B>');
+  assert.match(link, /href="decklists\.html\?commander=A\+%26\+%3CB%3E"/);
+  assert.match(link, />A &amp; &lt;B&gt;<\/a>/);
+  assert.equal(context.buildCommanderDeckLink(''), '—');
 });
 
 test('history requests all players without filtering on the URL sentinel', () => {
