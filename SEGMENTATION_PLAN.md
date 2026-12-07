@@ -50,8 +50,10 @@ For local previews, card images use the existing Cloudflare image proxy; deploye
 Workers fetch the same Scryfall images directly. The shared card image helper
 handles direct, legacy proxy, and already-proxied Scryfall URLs across the deck
 builder, commander builder, rulings, and playtest pages.
-Deck Builder suggestion searches can combine a subtype and ability with the
-existing filters. Blink and flicker use Scryfall's flicker tag, ETB uses its
+Deck Builder suggestion searches, including commander themes and deck health
+categories, apply all selected filters together. A Dinosaur subtype and a 2.00
+maximum price, for example, limit commander suggestions to Dinosaurs priced
+at or below $2. Blink and flicker use Scryfall's flicker tag, ETB uses its
 enters-the-battlefield search, and other ability text is an exact rules-text
 search. Commander suggestions use recognized themes in verified commander
 text, and explain the detected themes. EDHREC rank is overall card popularity,
