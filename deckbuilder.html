@@ -179,8 +179,14 @@
             <div class="deck-builder-health-row"><label for="deck-target-removal">Removal (estimated)</label><span id="deck-health-removal"></span><label>Target <input id="deck-target-removal" type="number" min="0" max="100" step="1" value="8" /></label><button type="button" class="secondary-button" data-recommendation-category="removal">Find removal</button></div>
             <div class="deck-builder-health-row"><label for="deck-target-curve">Average nonland mana value (estimated)</label><span id="deck-health-curve"></span><label>Maximum <input id="deck-target-curve" type="number" min="0" max="20" step="0.1" value="3.5" /></label><button type="button" class="secondary-button" data-recommendation-category="curve">Find low-cost cards</button></div>
           </div>
-          <p class="status-muted">Scryfall verifies your selected commanders' combined color identity. Suggestions are Commander-legal paper cards within those colors. Searches use broad card-text matches; review each card for your deck's other restrictions.</p>
+          <p class="status-muted">Scryfall verifies your selected commanders' combined color identity. Suggestions are Commander-legal paper cards within those colors. Commander suggestions use estimated themes from card text; EDHREC rank is overall popularity, not commander-specific usage. Review cards for your deck's other restrictions.</p>
           <div class="deck-builder-recommendation-filters" id="deck-builder-recommendation-filters">
+            <label>Subtype
+              <input data-filter="subtype" type="text" maxlength="50" placeholder="e.g. Dinosaur or Cat" />
+            </label>
+            <label>Ability or rules text
+              <input data-filter="ability" type="text" maxlength="100" placeholder="e.g. flicker, ETB, or flying" />
+            </label>
             <label>Maximum price per card (USD)
               <input data-filter="maxPrice" type="text" inputmode="decimal" autocomplete="off" placeholder="No maximum" aria-describedby="deck-builder-price-help" />
             </label>
@@ -201,7 +207,9 @@
             </label>
             <label class="deck-builder-exclude-gamechangers"><input data-filter="excludeGameChangers" type="checkbox" /> Exclude Game Changers</label>
           </div>
-          <p id="deck-builder-price-help" class="status-muted">Prices are Scryfall estimates for the nonfoil printing shown and may change. A price maximum or price sorting excludes suggestions without a nonfoil price. Type can match either face; rarity applies to the shown printing, and mana value follows Scryfall's rules. Change filters, then choose a category to search again.</p>
+          <p id="deck-builder-price-help" class="status-muted">Subtype and ability can be combined with each other and the other filters. Use singular subtypes, such as Cat or Dinosaur. Blink and flicker use Scryfall's flicker tag; ETB finds cards with enters-the-battlefield effects. Other abilities search exact rules text. Prices are Scryfall estimates for the nonfoil printing shown and may change. A price maximum or price sorting excludes suggestions without a nonfoil price. Type can match either face; rarity applies to the shown printing, and mana value follows Scryfall's rules. Change filters, then search again.</p>
+          <button type="button" id="deck-builder-commander-suggestions" class="secondary-button">Find commander suggestions</button>
+          <button type="button" id="deck-builder-recommendation-search" class="secondary-button">Search subtype and ability</button>
           <p id="deck-builder-recommendation-status" role="status" aria-live="polite">Choose a category to search Scryfall.</p>
           <div id="deck-builder-recommendation-results"></div>
           <button type="button" id="deck-builder-recommendation-more" class="secondary-button" hidden>Show more</button>

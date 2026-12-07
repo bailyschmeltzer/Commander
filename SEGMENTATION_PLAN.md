@@ -50,6 +50,13 @@ For local previews, card images use the existing Cloudflare image proxy; deploye
 Workers fetch the same Scryfall images directly. The shared card image helper
 handles direct, legacy proxy, and already-proxied Scryfall URLs across the deck
 builder, commander builder, rulings, and playtest pages.
+Deck Builder suggestion searches can combine a subtype and ability with the
+existing filters. Blink and flicker use Scryfall's flicker tag, ETB uses its
+enters-the-battlefield search, and other ability text is an exact rules-text
+search. Commander suggestions use recognized themes in verified commander
+text, and explain the detected themes. EDHREC rank is overall card popularity,
+not commander-specific community usage. If no themes are recognized, this is
+reported instead of substituting unrelated popular cards.
 
 Playtest Lab loads server deck summaries and full records using the current
 authenticated deck APIs. Browser-local decks remain available, labeled
@@ -57,6 +64,8 @@ separately; the server record takes precedence when IDs match. Playtest sessions
 remain on the current device and existing sessions are restored without
 requiring a server deck. Saved card faces are retained, and missing face data
 is requested from the current card API when logged in.
+In touch-move mode, select a card and tap the battlefield, hand, or another
+zone to move it. Use View selected to inspect an available card image.
 
 Live Tracker saves one active game per logged-in user in the games database.
 Completed games are saved to History. Run `npm run auth:db` to add its tables to

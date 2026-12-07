@@ -20,6 +20,33 @@ test('commander stats initializes before app.js and displays login status safely
   assert.equal(cell.textContent, 'Log in to view commander stats.');
 });
 
+test('player stats applies mobile labels after loading rows', async () => {
+  const table = { innerHTML: '' };
+  const listeners = {};
+  let labeled = 0;
+  const context = vm.createContext({
+    URLSearchParams,
+    document: { getElementById: () => table },
+    window: { addEventListener: (name, listener) => { listeners[name] = listener; } },
+    fetch: async () => ({ ok: true, json: async () => ({ players: [{
+      player: 'Alex', games: 1, wins: 1, draws: 0, winRate: 100, firstBloods: 0,
+      favoriteCommander: '', nemesis: '', victim: '', kills: 0, killsPerGame: 0, avgWinTurn: 0,
+    }] }) }),
+    getTableSort: () => ({ column: 'games', descending: true }),
+    compareTextValues: (a, b) => String(a).localeCompare(String(b)),
+    compareNumberValues: (a, b) => a - b,
+    finalizeSortResult: (value) => value,
+    buildCommanderDeckLink: () => '—',
+    updateSortableTableIndicators() {},
+    applyResponsiveTableLabels() { labeled += 1; },
+  });
+  vm.runInContext(fs.readFileSync(`${__dirname}\\player.js`, 'utf8'), context);
+  listeners['commander:auth']({ detail: { user: { username: 'alex' } } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(table.innerHTML, /Alex/);
+  assert.equal(labeled, 1);
+});
+
 test('conflicting game edits keep the form and submit the loaded revision', async () => {
   const listeners = {};
   const submit = { disabled: false, textContent: '' };
@@ -384,6 +411,33 @@ function loadPlaytestFunctions(names, globals) {
   return context;
 }
 
+test('playtest touch movement moves selected cards between hand and battlefield', () => {
+  const state = {
+    touchMoveMode: true, selectedCardId: 'one', inspectedZoneOpen: true,
+    libraryPreviewCount: 1, libraryPreviewMode: 'Scrying', libraryPreviewIds: ['one'],
+    zones: { library: [], hand: [{ instanceId: 'one', name: 'Card', zone: 'hand' }], battlefield: [], graveyard: [], exile: [], command: [] },
+  };
+  const context = loadPlaytestFunctions(['findCardLocation', 'removeCardFromZone', 'moveCardToZone', 'handleBattlefieldClick', 'handleHandClick'], {
+    state, zoneNames: ['library', 'hand', 'battlefield', 'graveyard', 'exile', 'command'],
+    toCanvasCoordinates: (x, y) => ({ x, y }),
+    commitMutation: (callback) => callback(), renderAll() {}, saveSession() {},
+  });
+  let stopped = 0;
+  const event = { clientX: 120, clientY: 240, stopPropagation() { stopped += 1; }, target: { closest: () => null } };
+  context.handleBattlefieldClick(event);
+  assert.equal(state.zones.hand.length, 0);
+  assert.equal(state.zones.battlefield[0].x, 120);
+  assert.equal(state.zones.battlefield[0].y, 240);
+  assert.equal(state.inspectedZoneOpen, false);
+  context.handleHandClick(event);
+  assert.equal(state.zones.hand[0].instanceId, 'one');
+  assert.equal(state.zones.battlefield.length, 0);
+  assert.equal(stopped, 2);
+  state.touchMoveMode = false;
+  context.handleBattlefieldClick(event);
+  assert.equal(state.zones.hand.length, 1);
+});
+
 test('playtest catalog uses server records over matching browser decks', () => {
   const state = {};
   const context = loadPlaytestFunctions(['updateDeckCatalog'], {
@@ -573,6 +627,8 @@ test('deck health targets compare actual values and recommendation adds respect 
     deckBuilderRecommendationStatus: status,
     deckBuilderRecommendationResults: {},
     deckBuilderRecommendationMore: {},
+    deckBuilderRecommendationSearch: null,
+    deckBuilderCommanderSuggestions: null,
     deckBuilderRecommendationState: null,
     deckBuilderUser: { username: 'owner' },
     getDeckBuilderHealth: () => ({ lands: 36, ramp: 9, draw: 10, removal: 8, curve: 3.501 }),
@@ -623,6 +679,8 @@ test('recommendation search verifies both selected commanders and ignores stale 
     { dataset: { filter: 'rarity' }, value: '' },
     { dataset: { filter: 'excludeGameChangers' }, type: 'checkbox', checked: false },
     { dataset: { filter: 'sort' }, value: 'edhrec' },
+    { dataset: { filter: 'subtype' }, value: '' },
+    { dataset: { filter: 'ability' }, value: '' },
   ];
   const context = vm.createContext({
     URLSearchParams, activeDeckBuilderRecord: deck, deckBuilderUser: { username: 'owner' },
@@ -656,6 +714,8 @@ test('recommendation search verifies both selected commanders and ignores stale 
   inputs[4].value = 'rare';
   inputs[5].checked = true;
   inputs[6].value = 'usd';
+  inputs[7].value = 'Dinosaur';
+  inputs[8].value = 'ETB';
   context.deckBuilderCardRequest = async (url) => { searched.push(url); return { cards: [], hasMore: true }; };
   await context.loadDeckBuilderRecommendations('draw');
   await context.loadDeckBuilderRecommendations('draw', true);
@@ -663,7 +723,7 @@ test('recommendation search verifies both selected commanders and ignores stale 
   assert.equal(new URLSearchParams(searched[2].split('?')[1]).get('maxPrice'), '5.00');
   assert.equal(new URLSearchParams(searched[2].split('?')[1]).get('page'), '2');
   const pageFilters = new URLSearchParams(searched[2].split('?')[1]);
-  for (const [key, value] of Object.entries({ cardType: 'creature', minManaValue: '1', maxManaValue: '3', rarity: 'rare', excludeGameChangers: '1', sort: 'usd' })) {
+  for (const [key, value] of Object.entries({ cardType: 'creature', minManaValue: '1', maxManaValue: '3', rarity: 'rare', excludeGameChangers: '1', sort: 'usd', subtype: 'Dinosaur', ability: 'ETB' })) {
     assert.equal(pageFilters.get(key), value);
   }
   inputs[0].value = '1.001';
@@ -675,6 +735,57 @@ test('recommendation search verifies both selected commanders and ignores stale 
   await context.loadDeckBuilderRecommendations('draw');
   assert.match(context.deckBuilderRecommendationState.error, /minimum cannot exceed the maximum/);
   assert.equal(searched.length, 3);
+});
+
+test('commander themes use verified text, ignore reminders, and combine partners', () => {
+  const builder = fs.readFileSync(`${__dirname}\\deckbuilder.js`, 'utf8');
+  const shared = fs.readFileSync(`${__dirname}\\shared-decks.js`, 'utf8');
+  const theme = builder.match(/^  function getCommanderRecommendationThemes\([^\n]*\) \{[\s\S]*?^  \}/m);
+  const strip = shared.match(/^function withoutReminderText\([^\n]*\) \{[\s\S]*?^\}/m);
+  assert.ok(theme);
+  assert.ok(strip);
+  const context = vm.createContext({
+    getCardOracleTexts: (card) => [card.oracleText || '', ...(card.cardFaces || []).map((face) => face.oracleText || '')],
+  });
+  vm.runInContext(`${strip[0]}\n${theme[0]}`, context);
+  const zhulodok = { typeLine: 'Legendary Creature — Eldrazi', oracleText: 'Colorless spells you cast from your hand with mana value 7 or greater have "Cascade, cascade." (Exile cards until you exile a nonland card.)' };
+  const krenko = { typeLine: 'Legendary Creature — Goblin Warrior', oracleText: 'Create X Goblin creature tokens, where X is the number of Goblins you control.' };
+  const themes = Array.from(context.getCommanderRecommendationThemes([zhulodok, krenko]), (theme) => theme.key);
+  assert.deepEqual(themes, ['colorless-7', 'tokens', 'tribal-goblin']);
+  const brago = { typeLine: 'Legendary Creature — Spirit Noble', oracleText: 'Exile any number of target nonland permanents you control, then return those cards to the battlefield under their owner’s control.' };
+  assert.deepEqual(Array.from(context.getCommanderRecommendationThemes([brago]), (theme) => theme.key), ['blink']);
+  assert.equal(context.getCommanderRecommendationThemes([{ typeLine: 'Legendary Creature — Human', oracleText: 'Flying (This creature can block creatures with flying.)' }]).length, 0);
+});
+
+test('commander recommendation searches retain themes across pages and report unknown themes', async () => {
+  const builder = fs.readFileSync(`${__dirname}\\deckbuilder.js`, 'utf8');
+  const load = builder.match(/^  async function loadDeckBuilderRecommendations\([^\n]*\) \{[\s\S]*?^  \}/m);
+  assert.ok(load);
+  const deck = { id: 'one', commander: { name: 'Commander' }, secondCommander: { name: 'Partner' } };
+  const requests = [];
+  const context = vm.createContext({
+    URLSearchParams, activeDeckBuilderRecord: deck, deckBuilderUser: { username: 'owner' },
+    deckBuilderRecommendationState: null, deckBuilderRecommendationRequestId: 0,
+    deckBuilderRecommendationFilters: { querySelectorAll: () => [] },
+    ensureActiveDeckBuilderRecord: () => deck, getDeckRecommendationKey: (value) => value?.id,
+    getDeckRecommendationIdentity: () => 'c', renderDeckBuilderRecommendations() {},
+    fetchDeckCardByName: async (name) => ({ name, isCommanderLegal: true, colorIdentity: [] }),
+    getCommanderRecommendationThemes: (cards) => {
+      assert.deepEqual(Array.from(cards, (card) => card.name), ['Commander', 'Partner']);
+      return [{ key: 'colorless-7', label: 'colorless spells' }];
+    },
+    deckBuilderCardRequest: async (url) => { requests.push(new URLSearchParams(url.split('?')[1])); return { cards: [], hasMore: true }; },
+  });
+  vm.runInContext(load[0], context);
+  await context.loadDeckBuilderRecommendations('commander');
+  await context.loadDeckBuilderRecommendations('commander', true);
+  assert.equal(requests[0].get('commanderThemes'), 'colorless-7');
+  assert.equal(requests[1].get('commanderThemes'), 'colorless-7');
+  assert.equal(requests[1].get('page'), '2');
+  context.getCommanderRecommendationThemes = () => [];
+  await context.loadDeckBuilderRecommendations('commander');
+  assert.match(context.deckBuilderRecommendationState.error, /No supported commander theme/);
+  assert.equal(requests.length, 2);
 });
 
 test('changing recommendation filters clears results and rejects an in-flight response', async () => {

@@ -46,6 +46,7 @@
   const createEmblemButton = document.getElementById('playtest-create-emblem');
 
   const selectedNameEl = document.getElementById('playtest-selected-name');
+  const viewSelectedButton = document.getElementById('playtest-view-selected');
   const toggleTapButton = document.getElementById('playtest-toggle-tap');
   const toggleFaceButton = document.getElementById('playtest-toggle-face');
   const flipCardButton = document.getElementById('playtest-flip-card');
@@ -1026,6 +1027,8 @@
       : 'No card selected.';
 
     const canManageCard = hasSelection && !card.isEmblem;
+    const face = card?.cardFaces?.[card.faceIndex % card.cardFaces.length];
+    viewSelectedButton.disabled = !hasSelection || card.faceDown || !(face?.imageUri || face?.imageSmallUri || card.imageUri || card.imageSmallUri);
     toggleTapButton.disabled = !canManageCard;
     toggleFaceButton.disabled = !canManageCard;
     flipCardButton.disabled = !canManageCard || card.cardFaces.length < 2;
@@ -1971,7 +1974,47 @@
     }
   }
 
+  function handleBattlefieldClick(event) {
+    if (state.touchMoveMode && state.selectedCardId && findCardLocation(state.selectedCardId)) {
+      event.stopPropagation();
+      const instanceId = state.selectedCardId;
+      const coords = toCanvasCoordinates(event.clientX, event.clientY);
+      commitMutation(() => {
+        state.inspectedZoneOpen = false;
+        state.libraryPreviewCount = 0;
+        state.libraryPreviewMode = '';
+        state.libraryPreviewIds = [];
+        return moveCardToZone(instanceId, 'battlefield', coords);
+      }, 'Moved card to battlefield.', 'Move Card');
+      return;
+    }
+    if (!state.inspectedZoneOpen) return;
+    state.inspectedZoneOpen = false;
+    state.libraryPreviewCount = 0;
+    state.libraryPreviewMode = '';
+    state.libraryPreviewIds = [];
+    renderAll();
+    saveSession();
+  }
+
+  function handleHandClick(event) {
+    if (!state.touchMoveMode || !state.selectedCardId || event.target.closest('.playtest-card')) return;
+    const location = findCardLocation(state.selectedCardId);
+    if (!location || location.zone === 'hand') return;
+    event.stopPropagation();
+    const instanceId = state.selectedCardId;
+    commitMutation(() => moveCardToZone(instanceId, 'hand'), 'Moved card to hand.', 'Move Card');
+  }
+
   function bindEvents() {
+    viewSelectedButton.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const card = getSelectedCard();
+      if (!card || card.faceDown) return;
+      const face = card.cardFaces?.[card.faceIndex % card.cardFaces.length];
+      const image = face?.imageUri || face?.imageSmallUri || card.imageUri || card.imageSmallUri;
+      if (image) openImageModal(image, face?.name || card.name);
+    });
     loadDeckButton.addEventListener('click', () => {
       void loadDeckIntoSession(deckSelect.value);
     });
@@ -2162,17 +2205,7 @@
     libraryScryButton?.addEventListener('click', () => previewLibrary('Scrying'));
     librarySurveilButton?.addEventListener('click', () => previewLibrary('Surveilling'));
 
-    battlefieldDrop.addEventListener('click', () => {
-      if (!state.inspectedZoneOpen) {
-        return;
-      }
-      state.inspectedZoneOpen = false;
-      state.libraryPreviewCount = 0;
-      state.libraryPreviewMode = '';
-      state.libraryPreviewIds = [];
-      renderAll();
-      saveSession();
-    });
+    battlefieldDrop.addEventListener('click', handleBattlefieldClick);
 
     document.body.addEventListener('click', (event) => {
       if (event.target.closest('.playtest-card, .playtest-tools-panel, .playtest-zone-stack, .playtest-zone-drawer')) {
@@ -2188,6 +2221,8 @@
         return moveCardToZone(instanceId, 'hand');
       }, 'Moved card to hand.', 'Move Card');
     });
+
+    handEl.addEventListener('click', handleHandClick);
 
     attachDropTarget(battlefieldDrop, (instanceId, event) => {
       const coords = toCanvasCoordinates(event.clientX, event.clientY);

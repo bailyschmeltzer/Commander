@@ -208,14 +208,14 @@
         : '—';
 
       return `<tr>
-        <td>${escapeHtml(group.player)}</td>
-        <td>${group.events}</td>
-        <td>${averageRecord}</td>
-        <td>${formatAverage(group.totalPlacement / group.events)}</td>
-        <td>${group.bestPlacement}</td>
-        <td class="draft-best-record">${bestRecord}</td>
-        <td>${renderColorChips(getFavoriteColors(group))}</td>
-        <td>${formatAverage(group.totalPoints / group.events)}</td>
+        <td data-label="Player">${escapeHtml(group.player)}</td>
+        <td data-label="Events">${group.events}</td>
+        <td data-label="Average record">${averageRecord}</td>
+        <td data-label="Average placement">${formatAverage(group.totalPlacement / group.events)}</td>
+        <td data-label="Best placement">${group.bestPlacement}</td>
+        <td data-label="Best record" class="draft-best-record">${bestRecord}</td>
+        <td data-label="Favorite colors">${renderColorChips(getFavoriteColors(group))}</td>
+        <td data-label="Average points">${formatAverage(group.totalPoints / group.events)}</td>
       </tr>`;
     }).join('');
 
@@ -234,14 +234,14 @@
 
     draftResultsBody.innerHTML = sortedResults.map((result) => `
       <tr>
-        <td>${escapeHtml(result.date || '—')}</td>
-        <td>${escapeHtml(result.player)}</td>
-        <td>${escapeHtml(result.setName)}</td>
-        <td>${formatRecord(result.wins, result.losses, result.ties)}</td>
-        <td>${result.placement}</td>
-        <td>${renderColorChips(result.colors)}</td>
-        <td>${getEventPoints(result)}</td>
-        <td>${user?.isAdmin ? `<button type="button" class="draft-delete-button" data-draft-delete="${escapeHtml(result.id)}" aria-label="Delete ${escapeHtml(result.player)}'s ${escapeHtml(result.setName)} result">Delete</button>` : ''}</td>
+        <td data-label="Date">${escapeHtml(result.date || '—')}</td>
+        <td data-label="Player">${escapeHtml(result.player)}</td>
+        <td data-label="Set">${escapeHtml(result.setName)}</td>
+        <td data-label="Record">${formatRecord(result.wins, result.losses, result.ties)}</td>
+        <td data-label="Placement">${result.placement}</td>
+        <td data-label="Colors">${renderColorChips(result.colors)}</td>
+        <td data-label="Points">${getEventPoints(result)}</td>
+        ${user?.isAdmin ? `<td data-label="Actions"><button type="button" class="draft-delete-button" data-draft-delete="${escapeHtml(result.id)}" aria-label="Delete ${escapeHtml(result.player)}'s ${escapeHtml(result.setName)} result">Delete</button></td>` : '<td></td>'}
       </tr>`).join('');
 
     draftResultsEmpty.textContent = (draftFilterPlayer.value || draftFilterSet.value.trim()) ? 'No events match these filters.' : 'No events recorded yet.';

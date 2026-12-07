@@ -252,6 +252,25 @@
   clip-path: inset(50%);
 }
 
+@media (max-width: 900px) {
+  .page-drafts main {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .draft-summary-table,
+  .draft-results-table {
+    min-width: 0;
+  }
+
+  .draft-best-record {
+    white-space: normal;
+  }
+
+  .draft-results-table td:empty {
+    display: none;
+  }
+}
+
 @media (max-width: 640px) {
   .draft-entry-fields {
     grid-template-columns: 1fr;

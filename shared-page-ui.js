@@ -42,7 +42,7 @@ function initializePrimaryMenu() {
     draftsLink.href = 'drafts.html';
     draftsLink.className = 'page-link';
     draftsLink.textContent = 'Draft & Prerelease';
-    pageSwitchGrid.appendChild(draftsLink);
+    pageSwitchGrid.insertBefore(draftsLink, pageSwitchGrid.querySelector('.page-link[href="keywords.html"]'));
   }
 
   const currentPageName = getCurrentPageName();

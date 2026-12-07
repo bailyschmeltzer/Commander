@@ -337,6 +337,9 @@ async function handleRequest(request, env, context) {
             rarity: url.searchParams.get('rarity'),
             excludeGameChangers: url.searchParams.get('excludeGameChangers'),
             sort: url.searchParams.get('sort'),
+            subtype: url.searchParams.get('subtype'),
+            ability: url.searchParams.get('ability'),
+            commanderThemes: url.searchParams.get('commanderThemes'),
           });
           else return json({ error: 'Invalid card lookup.' }, 400);
           return result.error ? json(result, 400) : json(result);

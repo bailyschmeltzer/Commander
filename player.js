@@ -70,9 +70,10 @@
           <td>${row.kills}</td>
           <td>${row.killsPerGame.toFixed(1)}</td>
           <td>${row.avgWinTurn ? row.avgWinTurn.toFixed(2) : '—'}</td>
-          <td>${row.bestDeck ? `${buildCommanderDeckLink(row.bestDeck.commander)} (${percent(row.bestDeck.winRate)} from ${row.bestDeck.games})` : '—'}</td>
+          <td><span>${row.bestDeck ? `${buildCommanderDeckLink(row.bestDeck.commander)} (${percent(row.bestDeck.winRate)} from ${row.bestDeck.games})` : '—'}</span></td>
         </tr>`).join('');
     updateSortableTableIndicators('playerStats');
+    applyResponsiveTableLabels();
   }
 
   async function load() {
