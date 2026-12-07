@@ -76,6 +76,10 @@
   background: #1d7a43;
 }
 
+.form-dot--draw {
+  background: #6b7280;
+}
+
 .form-dot--loss {
   background: #c0392b;
 }

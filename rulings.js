@@ -74,24 +74,34 @@
     });
   }
 
-  async function loadRulings(name) {
-    statusEl.textContent = 'Looking up card...';
-    resultEl.hidden = true;
+  async function requestJson(path) {
+    const response = await fetch(path, { credentials: 'same-origin' });
+    if (!response.ok) throw new Error(response.status === 401 ? 'Log in to look up cards.' : 'Card lookup is unavailable right now.');
+    return response.json();
+  }
 
+  let loadToken = 0;
+  async function loadRulings(name) {
+    if (!signedIn) {
+      statusEl.textContent = 'Log in to look up card rulings.';
+      return;
+    }
+    const token = ++loadToken;
+    resultEl.hidden = true;
+    statusEl.textContent = 'Looking up rulings…';
     try {
-      const response = await fetch(`/api/card-rulings?name=${encodeURIComponent(name)}`);
-      const data = await response.json();
-      if (!response.ok || data.error) {
-        statusEl.textContent = data.error || 'Card not found. Try a different spelling.';
+      const body = await requestJson(`/api/cards/rulings?name=${encodeURIComponent(name)}`);
+      if (token !== loadToken) return;
+      if (!body.card) {
+        statusEl.textContent = `No card found matching “${name}”.`;
         return;
       }
-
-      renderResult(data.card, data.rulings);
+      searchInput.value = body.card.name;
       statusEl.textContent = '';
+      renderResult(body.card, body.rulings || []);
       resultEl.hidden = false;
-      history.replaceState(null, '', `?${new URLSearchParams({ card: name })}`);
-    } catch (_) {
-      statusEl.textContent = 'Unable to load rulings right now. Please try again.';
+    } catch (error) {
+      if (token === loadToken) statusEl.textContent = error.message;
     }
   }
 
@@ -105,7 +115,7 @@
       card.cardFaces.forEach((face) => {
         if (face.imageUri) {
           const image = document.createElement('img');
-          image.src = face.imageLargeUri || face.imageUri;
+          image.src = cardImageUrl(face.imageLargeUri || face.imageUri);
           image.alt = face.name || card.name;
           image.className = 'rulings-card-image';
           image.loading = 'lazy';
@@ -115,7 +125,7 @@
       imageCol.appendChild(wrap);
     } else if (card.imageUri) {
       const image = document.createElement('img');
-      image.src = card.imageLargeUri || card.imageUri;
+      image.src = cardImageUrl(card.imageLargeUri || card.imageUri);
       image.alt = card.name;
       image.className = 'rulings-card-image';
       image.loading = 'lazy';
@@ -141,7 +151,7 @@
       <p class="rulings-set-line">${escapeHtml(card.setName)}${card.releasedAt ? ` · ${escapeHtml(card.releasedAt)}` : ''}${card.scryfallUri ? ` · <a href="${escapeHtml(card.scryfallUri)}" target="_blank" rel="noopener noreferrer" class="rulings-scryfall-link">View on Scryfall</a>` : ''}</p>`;
 
     rulingsListEl.innerHTML = rulings.length
-      ? rulings.map((ruling) => `<div class="ruling-item"><p class="ruling-date">${escapeHtml(formatDate(ruling.published_at))}</p><p class="ruling-text">${escapeHtml(ruling.comment)}</p></div>`).join('')
+      ? rulings.map((ruling) => `<div class="ruling-item"><p class="ruling-date">${escapeHtml(formatDate(ruling.publishedAt))}</p><p class="ruling-text">${escapeHtml(ruling.comment)}</p></div>`).join('')
       : '<p class="status-muted">No official rulings for this card.</p>';
   }
 
@@ -152,13 +162,13 @@
       closeAutocomplete();
       return;
     }
+    closeAutocomplete();
+    if (!signedIn) return;
     autocompleteDebounce = setTimeout(async () => {
       try {
-        const response = await fetch(`/api/deck-search?q=${encodeURIComponent(query)}`);
-        if (!response.ok) return;
-        const data = await response.json();
-        renderAutocomplete(Array.isArray(data.results) ? data.results.map((entry) => entry.name || entry).filter(Boolean) : []);
-      } catch (_) {
+        const body = await requestJson(`/api/cards/autocomplete?q=${encodeURIComponent(query)}`);
+        if (searchInput.value.trim() === query) renderAutocomplete(body.names || []);
+      } catch {
         closeAutocomplete();
       }
     }, 200);
@@ -203,38 +213,15 @@
     if (!event.target.closest('.rulings-search-wrap')) closeAutocomplete();
   });
 
-  const cardParam = new URLSearchParams(location.search).get('card');
-  if (cardParam) {
-    searchInput.value = cardParam;
-    void loadRulings(cardParam);
-  }
-
-  const pageSwitch = document.querySelector('.page-switch');
-  const toggleButton = document.querySelector('.page-switch-toggle');
-  const panel = document.querySelector('.page-switch-panel');
-  if (pageSwitch && toggleButton && panel) {
-    const currentPage = location.pathname.split('/').pop() || 'index.html';
-    panel.querySelectorAll('.page-link').forEach((link) => {
-      const isCurrent = (link.getAttribute('href') || '').trim().toLowerCase() === currentPage.toLowerCase();
-      link.classList.toggle('is-current', isCurrent);
-      if (isCurrent) link.setAttribute('aria-current', 'page');
-    });
-    toggleButton.addEventListener('click', () => {
-      const next = !pageSwitch.classList.contains('is-open');
-      pageSwitch.classList.toggle('is-open', next);
-      toggleButton.setAttribute('aria-expanded', String(next));
-    });
-    panel.addEventListener('click', (event) => {
-      if (event.target.closest('.page-link')) {
-        pageSwitch.classList.remove('is-open');
-        toggleButton.setAttribute('aria-expanded', 'false');
-      }
-    });
-    document.addEventListener('click', (event) => {
-      if (!pageSwitch.contains(event.target)) {
-        pageSwitch.classList.remove('is-open');
-        toggleButton.setAttribute('aria-expanded', 'false');
-      }
-    });
-  }
+  let signedIn = false;
+  statusEl.textContent = 'Checking login…';
+  window.addEventListener('commander:auth', (event) => {
+    signedIn = Boolean(event.detail?.user);
+    statusEl.textContent = signedIn ? '' : 'Log in to look up card rulings.';
+    const cardParam = new URLSearchParams(location.search).get('card');
+    if (signedIn && cardParam) {
+      searchInput.value = cardParam;
+      void loadRulings(cardParam);
+    }
+  });
 })();

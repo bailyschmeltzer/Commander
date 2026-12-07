@@ -13,22 +13,14 @@
     <link rel="manifest" href="manifest.webmanifest" />
     <link rel="stylesheet" href="styles.css" />
     <link rel="stylesheet" href="drafts.css" />
+    <link rel="stylesheet" href="auth.css" />
+    <script src="audit.js"></script>
   </head>
   <body class="page-drafts">
     <div class="app-shell">
       <header>
         <h1>Draft & Prerelease</h1>
         <p>Record event results and compare player performance.</p>
-        <div class="sync-panel">
-          <div class="sync-row">
-            <input id="sync-user" type="text" placeholder="Display name" autocomplete="username" />
-            <input id="sync-token" type="password" placeholder="Pod access code" autocomplete="current-password" />
-            <button type="button" id="sync-connect" class="secondary-button">Connect</button>
-            <button type="button" id="sync-now" class="secondary-button">Sync now</button>
-            <button type="button" id="sync-disconnect" class="secondary-button">Disconnect</button>
-          </div>
-          <small id="sync-status" class="sync-status status-muted">Cloud sync not connected.</small>
-        </div>
         <nav class="page-switch" aria-label="Primary">
           <button type="button" class="page-switch-toggle secondary-button" aria-expanded="false">Browse Pages</button>
           <div class="page-switch-panel">
@@ -65,15 +57,14 @@
             <div class="field-grid draft-entry-fields">
               <div class="field">
                 <label for="draft-player">Player</label>
-                <input id="draft-player" type="text" list="player-list" placeholder="Player" required />
+                <input id="draft-player" type="text" placeholder="Player" autocomplete="off" required />
               </div>
               <div class="field">
                 <div class="draft-set-field-heading">
                   <label for="draft-set">Set</label>
                   <small id="draft-set-status" class="status-muted" role="status" aria-live="polite">Loading official sets...</small>
                 </div>
-                <input id="draft-set" type="search" list="draft-set-options" placeholder="Search official draft sets" autocomplete="off" required />
-                <datalist id="draft-set-options"></datalist>
+                <input id="draft-set" type="search" placeholder="Search official draft sets" autocomplete="off" required />
               </div>
               <div class="field">
                 <label for="draft-date">Date</label>
@@ -129,9 +120,9 @@
               </div>
             </fieldset>
 
-            <datalist id="player-list"></datalist>
             <div class="actions draft-entry-actions">
               <button type="submit">Save result</button>
+              <button type="button" id="draft-import" class="secondary-button" hidden>Import browser results</button>
               <p id="draft-entry-status" class="draft-entry-status status-muted" role="status" aria-live="polite"></p>
             </div>
           </form>
@@ -148,8 +139,7 @@
             </div>
             <div class="field">
               <label for="draft-filter-set">Set</label>
-              <input id="draft-filter-set" type="search" list="draft-filter-set-options" placeholder="All sets" autocomplete="off" />
-              <datalist id="draft-filter-set-options"></datalist>
+              <input id="draft-filter-set" type="search" placeholder="All sets" autocomplete="off" />
             </div>
             <button type="button" id="draft-clear-filters" class="secondary-button">Clear filters</button>
           </div>
@@ -207,7 +197,10 @@
       </main>
     </div>
 
+    <script src="admin-nav.js"></script>
+    <script src="page-switch.js"></script>
+    <script src="lookup-menu.js"></script>
     <script src="drafts.js"></script>
-    <script src="app.js"></script>
+    <script src="auth.js"></script>
   </body>
 </html>

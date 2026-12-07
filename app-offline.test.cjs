@@ -1,0 +1,730 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const { test } = require('node:test');
+
+const source = fs.readFileSync(`${__dirname}\\app.js`, 'utf8');
+
+test('commander stats initializes before app.js and displays login status safely', () => {
+  const cell = { textContent: '' };
+  const table = { innerHTML: '', querySelector: () => cell, addEventListener() {} };
+  const listeners = {};
+  const context = vm.createContext({
+    document: { getElementById: (id) => id === 'commander-stats-body' ? table : null },
+    window: { addEventListener: (name, listener) => { listeners[name] = listener; } },
+  });
+  vm.runInContext(fs.readFileSync(`${__dirname}\\commanderstats.js`, 'utf8'), context);
+  assert.equal(cell.textContent, 'Checking login...');
+  assert.equal(context.window.CommanderStats.hasView(), true);
+  listeners['commander:auth']({ detail: { user: null } });
+  assert.equal(cell.textContent, 'Log in to view commander stats.');
+});
+
+test('conflicting game edits keep the form and submit the loaded revision', async () => {
+  const listeners = {};
+  const submit = { disabled: false, textContent: '' };
+  const form = {
+    querySelector: () => submit, reset() {},
+    addEventListener: (name, listener) => { listeners[name] = listener; },
+  };
+  const inputs = Object.fromEntries(['game-date', 'game-notes', 'game-first-blood-player', 'game-first-blood-turn', 'game-winning-turn']
+    .map((id) => [id, { value: '' }]));
+  const status = { textContent: '', className: '' };
+  const table = {
+    children: [], set innerHTML(value) { this.children = []; },
+    appendChild(row) { this.children.push(row); },
+    querySelectorAll: () => table.children,
+  };
+  let submitted;
+  const revision = 'a'.repeat(64);
+  const context = vm.createContext({
+    URLSearchParams,
+    document: {
+      getElementById: (id) => ({ 'game-form': form, 'game-status': status, 'player-table-body': table, ...inputs }[id] || null),
+      createElement: () => ({
+        innerHTML: '',
+        querySelector: (selector) => ({ value: { '[name="player"]': 'Alex', '[name="commander"]': 'Atraxa',
+          '[name="place"]': '1', '[name="kills"]': '0', '[name="turnKilled"]': '', '[name="killed"]': '' }[selector] || '' }),
+      }),
+    },
+    window: {
+      location: { search: '?editId=one', pathname: '/' }, history: { replaceState() {} },
+      addEventListener: (name, listener) => { listeners[name] = listener; },
+    },
+    fetch: async (url, options) => {
+      if (url === '/api/games/options') return { ok: true, json: async () => ({}) };
+      if (url.startsWith('/api/games/detail')) return { ok: true, json: async () => ({
+        date: '2026-01-01', notes: 'Original', editRevision: revision, playerRows: [{ player: 'Alex' }],
+      }) };
+      submitted = JSON.parse(options.body);
+      return { ok: false, status: 409, json: async () => ({ error: 'This game changed in another session. Reload before saving.' }) };
+    },
+  });
+  vm.runInContext(fs.readFileSync(`${__dirname}\\index.js`, 'utf8'), context);
+  listeners['commander:auth']({ detail: { user: { username: 'alex' } } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(submit.disabled, false);
+  inputs['game-notes'].value = 'Unsaved changes';
+  await listeners.submit({ preventDefault() {} });
+  assert.equal(submitted.editRevision, revision);
+  assert.equal(submitted.notes, 'Unsaved changes');
+  assert.equal(inputs['game-notes'].value, 'Unsaved changes');
+  assert.match(status.textContent, /changed in another session/);
+});
+
+test('deck validation excludes banned, illegal and unverified cards and ignores reminder text', () => {
+  const context = vm.createContext({
+    window: { CommanderDeckRules: { isUnlimitedCopiesCard: () => false } },
+    getIdentityKey: (name) => String(name || '').toLowerCase(),
+  });
+  vm.runInContext(fs.readFileSync(`${__dirname}\\shared-decks.js`, 'utf8'), context);
+  const deck = {
+    commander: { name: 'Commander', colorIdentity: ['B'], isCommanderLegal: true }, secondCommander: null,
+    cards: Array(99).fill({ name: 'Swamp', colorIdentity: [], isCommanderLegal: true }),
+  };
+  assert.equal(context.getDeckValidationSummary(deck).isValid, true);
+  deck.cards[0] = { name: 'Banned', isBanned: true, colorIdentity: [] };
+  assert.equal(context.getDeckValidationSummary(deck).isValid, false);
+  deck.cards[0] = { name: 'Un-card', isCommanderLegal: false };
+  assert.equal(context.getDeckValidationSummary(deck).isValid, false);
+  assert.deepEqual(Array.from(context.getDeckValidationSummary(deck).legalityReview), ['Un-card']);
+  deck.cards[0] = { name: 'Old card' };
+  assert.equal(context.getDeckValidationSummary(deck).isValid, false);
+  assert.equal(context.normalizeDeckCardEntry({ id: 'old', name: 'Old card' }).isCommanderLegal, null);
+  deck.cards[0] = { name: 'Crypt Ghast', colorIdentity: ['B'], isCommanderLegal: true,
+    oracleText: 'Extort (Whenever you cast a spell (including a copy), you may pay {W/B}.) Add {B}.' };
+  assert.equal(context.getDeckValidationSummary(deck).isValid, true);
+  deck.cards[0] = { name: 'Blue face', isCommanderLegal: true, cardFaces: [{ oracleText: 'Pay {U}.' }] };
+  assert.equal(context.getDeckValidationSummary(deck).colorViolations.length, 1);
+});
+
+test('legacy deck links remain visible without built decks and reject unsafe URLs', async () => {
+  const table = { innerHTML: '' };
+  const links = { innerHTML: '', textContent: '' };
+  const listeners = {};
+  const context = vm.createContext({
+    URL, TypeError,
+    document: {
+      getElementById: (id) => ({ 'deck-library-body': table, 'legacy-deck-links': links }[id] || null),
+    },
+    window: { addEventListener: (name, listener) => { listeners[name] = listener; } },
+    fetch: async () => ({
+      ok: true,
+      json: async () => ({ decks: [], legacyLinks: [
+        { owner: '<Alex>', commander: 'Atraxa', url: 'https://example.test/deck' },
+        { owner: 'Blair', commander: 'Unsafe', url: 'javascript:alert(1)' },
+      ] }),
+    }),
+    getTableSort: () => ({}),
+    updateSortableTableIndicators() {},
+  });
+  vm.runInContext(fs.readFileSync(`${__dirname}\\decklists.js`, 'utf8'), context);
+  listeners['commander:auth']({ detail: { user: { username: 'alex' } } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(table.innerHTML, /No built decks yet/);
+  assert.match(links.innerHTML, /&lt;Alex&gt;/);
+  assert.match(links.innerHTML, /href="https:\/\/example\.test\/deck"/);
+  assert.match(links.innerHTML, /Invalid link/);
+  assert.doesNotMatch(links.innerHTML, /javascript:/);
+  context.window.CommanderDeckLibrary.render();
+  assert.match(links.innerHTML, /example\.test\/deck/);
+});
+
+test('history requests all players without filtering on the URL sentinel', () => {
+  const history = fs.readFileSync(`${__dirname}\\history.js`, 'utf8');
+  const functions = ['buildParams', 'syncQuery'].map((name) => {
+    const match = history.match(new RegExp(`^  function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?^  \\}`, 'm'));
+    assert.ok(match, `Missing function: ${name}`);
+    return match[0];
+  });
+  let url = '';
+  const context = vm.createContext({
+    URLSearchParams, PAGE_SIZE: 20,
+    state: { player: '', sort: 'date', descending: true },
+    getCurrentFilters: () => ({ player: '' }),
+    window: { location: { pathname: '/history', search: '' }, history: { replaceState: (state, title, next) => { url = next; } } },
+  });
+  vm.runInContext(functions.join('\n'), context);
+  assert.equal(context.buildParams(0).has('player'), false);
+  context.syncQuery();
+  assert.equal(url, '/history?player=all');
+});
+
+function loadFunctions(names, globals = {}) {
+  const declarations = names.map((name) => {
+    const match = source.match(new RegExp(`^(?:async )?function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?^\\}`, 'm'));
+    assert.ok(match, `Missing function: ${name}`);
+    return match[0];
+  });
+  const context = vm.createContext(globals);
+  vm.runInContext(declarations.join('\n'), context);
+  return context;
+}
+
+test('storage write failures are visible in the status panel', () => {
+  const status = { textContent: '', hidden: true };
+  const app = loadFunctions(['showStorageError', 'writeLocalStorageValue'], {
+    storageStatus: status,
+    storageErrorMessage: '',
+    localStorage: { setItem() { throw new Error('storage full'); } },
+  });
+  assert.equal(app.writeLocalStorageValue('key', 'value'), false);
+  assert.match(status.textContent, /storage full/);
+  assert.equal(status.hidden, false);
+});
+
+test('page-exit flushing preserves local decks while server edits are staged separately', () => {
+  const state = { decks: [{ id: 'one', name: 'Browser copy' }] };
+  const saved = [];
+  const app = loadFunctions(['flushStateForPageExit'], {
+    localStateHydrated: true, pageExitFlushStamp: 0, appState: state,
+    flushQueuedDeckPersist: () => {}, persistLocalState: (value) => saved.push(value),
+    saveTrackerLookupCache: () => {},
+  });
+  app.flushStateForPageExit({ force: true });
+  assert.equal(saved[0].decks[0].name, 'Browser copy');
+});
+
+test('only successfully persisted app changes are sent to the audit queue', () => {
+  const previous = { games: [], powerLevels: {}, deckLists: [], decks: [], records: [], draftResults: [], activeGame: null, activeGameUndo: [] };
+  const next = { ...previous, games: [{ id: 'one' }] };
+  const changes = [];
+  let canWrite = false;
+  const app = loadFunctions(['getStoredStateRevision', 'serializeStateWithRevision', 'persistAppStateToStorage'], {
+    normalizeAppStateData: (state) => state,
+    buildPersistedAppStatePayload: (state) => state,
+    parseJsonSafe: JSON.parse,
+    readLocalStorageValue: () => JSON.stringify(previous),
+    writeLocalStorageValue: () => canWrite,
+    removeLocalStorageValue: () => true,
+    STORAGE_KEY: 'games',
+    EXPECTED_POWER_STORAGE_KEY: 'power',
+    DECK_LIST_STORAGE_KEY: 'lists',
+    DECKS_STORAGE_KEY: 'decks',
+    RECORDS_STORAGE_KEY: 'records',
+    ACTIVE_GAME_STORAGE_KEY: 'active',
+    ACTIVE_GAME_UNDO_STORAGE_KEY: 'undo',
+    auditReady: true,
+    initialAuditState: previous,
+    appStateRevision: 'old-revision',
+    generateId: () => 'revision-1',
+    window: { CommanderAudit: { recordChanges: (...args) => changes.push(args) } },
+  });
+  app.persistAppStateToStorage(next);
+  assert.equal(changes.length, 0);
+  assert.equal(app.appStateRevision, '');
+  canWrite = true;
+  app.persistAppStateToStorage(next);
+  assert.equal(changes.length, 1);
+  assert.equal(changes[0][1].games[0].id, 'one');
+});
+
+test('tracker lookup cache is used only for the matching saved-state revision', () => {
+  let parsed = [];
+  let state = '{"__lookupRevision":"revision-1","games":[{"id":"one"}]}';
+  let cache = JSON.stringify({ version: 1, revision: 'revision-1', players: ['Alex'], commanders: ['Atraxa'] });
+  const app = loadFunctions(['getStoredStateRevision', 'loadTrackerLookupCache'], {
+    STORAGE_KEY: 'games',
+    TRACKER_LOOKUP_STORAGE_KEY: 'lookups',
+    appStateRevision: '',
+    readLocalStorageValue: (key) => key === 'games' ? state : cache,
+    parseJsonSafe: (value) => { parsed.push(value); return JSON.parse(value); },
+  });
+  assert.equal(app.loadTrackerLookupCache().players[0], 'Alex');
+  assert.deepEqual(parsed, [cache]);
+  state = state.replace('revision-1', 'revision-2');
+  assert.equal(app.loadTrackerLookupCache(), null);
+  state = '[{"id":"legacy"}]';
+  assert.equal(app.loadTrackerLookupCache(), null);
+  cache = JSON.stringify({ version: 1, revision: 'revision-1', players: [42], commanders: [] });
+  state = '{"__lookupRevision":"revision-1","games":[]}';
+  assert.equal(app.loadTrackerLookupCache(), null);
+});
+
+test('lookup revisions remain stable for unchanged data and change for writes', () => {
+  let nextId = 0;
+  const app = loadFunctions(['getStoredStateRevision', 'serializeStateWithRevision'], {
+    generateId: () => `revision-${++nextId}`,
+  });
+  const first = app.serializeStateWithRevision({ games: [1] }, null);
+  const unchanged = app.serializeStateWithRevision({ games: [1] }, first.value);
+  const changed = app.serializeStateWithRevision({ games: [1, 2] }, unchanged.value);
+  assert.equal(unchanged.revision, first.revision);
+  assert.notEqual(changed.revision, first.revision);
+  assert.deepEqual(JSON.parse(changed.value).games, [1, 2]);
+});
+
+test('tracker lookup menus reuse results only for matching option lists', () => {
+  let calculations = 0;
+  const app = loadFunctions(['getLookupDisplayValues'], {
+    window: { CommanderGameTracker: { hasView: () => true } },
+    trackerLookupValuesCache: new Map(),
+    getUniqueValuesBySimilarity: (values) => { calculations += 1; return values.slice().sort(); },
+  });
+  assert.deepEqual(app.getLookupDisplayValues(['B', 'A']), ['A', 'B']);
+  assert.deepEqual(app.getLookupDisplayValues(['B', 'A']), ['A', 'B']);
+  assert.deepEqual(app.getLookupDisplayValues(['C']), ['C']);
+  assert.equal(calculations, 2);
+});
+
+test('uncached card lookups report that the backend is unavailable', async () => {
+  const app = loadFunctions(
+    ['fetchDeckSearchResultsList', 'fetchDeckCardByName'],
+    { deckBuilderSearchCache: new Map(), deckBuilderCardCache: new Map() },
+  );
+  await assert.rejects(app.fetchDeckSearchResultsList('card'), /unavailable/i);
+  await assert.rejects(app.fetchDeckCardByName('card'), /unavailable/i);
+});
+
+test('card images preserve print and face URLs through the current proxy', () => {
+  const source = fs.readFileSync(`${__dirname}\\card-images.js`, 'utf8');
+  const context = vm.createContext({ URL, window: { location: { href: 'https://example.test/deckbuilder.html', origin: 'https://example.test' } } });
+  vm.runInContext(source, context);
+  const image = 'https://cards.scryfall.io/large/back/a/b/print-id.jpg?123';
+  const expected = `/api/commander-image?url=${encodeURIComponent(image)}`;
+  assert.equal(context.cardImageUrl(image), expected);
+  assert.equal(context.cardImageUrl(`https://commander.cards45and12.workers.dev/api/commander-image?src=${encodeURIComponent(image)}`), expected);
+  assert.equal(context.cardImageUrl(expected), expected);
+  assert.equal(context.cardImageUrl(`https://example.test${expected}`), expected);
+  assert.equal(context.cardImageUrl(''), '');
+  const other = 'https://example.org/card.jpg';
+  assert.equal(context.cardImageUrl(other), other);
+  const malicious = `https://commander.cards45and12.workers.dev/api/commander-image?src=${encodeURIComponent(other)}`;
+  assert.equal(context.cardImageUrl(malicious), malicious);
+});
+
+test('playtest card faces, image previews, and zone piles use the card image proxy', () => {
+  const helper = fs.readFileSync(`${__dirname}\\card-images.js`, 'utf8');
+  const playtest = fs.readFileSync(`${__dirname}\\playtest\\playtest.js`, 'utf8');
+  const declarations = ['createCardElement', 'renderZonePile', 'openImageModal'].map((name) => {
+    const match = playtest.match(new RegExp(`^  function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?^  \\}`, 'm'));
+    assert.ok(match, `Missing function: ${name}`);
+    return match[0];
+  });
+  const element = () => ({
+    dataset: {}, style: {}, children: [], events: {},
+    classList: { toggle() {} },
+    appendChild(child) { this.children.push(child); },
+    addEventListener(name, callback) { this.events[name] = callback; },
+  });
+  const imageModalImage = element();
+  const imageModal = { hidden: true };
+  const context = vm.createContext({
+    URL, window: { location: { href: 'https://example.test/playtest.html', origin: 'https://example.test' } },
+    document: { createElement: element }, imageModalImage, imageModal,
+    state: { selectedCardId: '' }, summarizeCounters: () => '', summarizeCardDetails: () => '',
+    escapeHtml: (value) => value,
+  });
+  vm.runInContext(`${helper}\n${declarations.join('\n')}`, context);
+  const front = 'https://cards.scryfall.io/normal/front/a/b/front.jpg';
+  const back = 'https://cards.scryfall.io/large/back/a/b/back.jpg';
+  const legacy = `https://commander.cards45and12.workers.dev/api/commander-image?src=${encodeURIComponent(front)}`;
+  const card = { name: 'Front', imageUri: legacy, faceIndex: 1, cardFaces: [{ name: 'Front', imageUri: front }, { name: 'Back', imageUri: back }] };
+  const node = context.createCardElement(card, 'hand');
+  assert.equal(node.children[0].src, `/api/commander-image?url=${encodeURIComponent(back)}`);
+  node.events.dblclick({ stopPropagation() {} });
+  assert.equal(imageModalImage.src, `/api/commander-image?url=${encodeURIComponent(back)}`);
+  assert.equal(imageModalImage.alt, 'Back');
+  const pile = element();
+  context.renderZonePile(pile, [card], false);
+  assert.match(pile.style.backgroundImage, /\/api\/commander-image\?url=/);
+  assert.ok(pile.style.backgroundImage.includes(encodeURIComponent(front)));
+});
+
+function loadPlaytestFunctions(names, globals) {
+  const playtest = fs.readFileSync(`${__dirname}\\playtest\\playtest.js`, 'utf8');
+  const declarations = names.map((name) => {
+    const match = playtest.match(new RegExp(`^  (?:async )?function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?^  \\}`, 'm'));
+    assert.ok(match, `Missing playtest function: ${name}`);
+    return match[0];
+  });
+  const context = vm.createContext(globals);
+  vm.runInContext(declarations.join('\n'), context);
+  return context;
+}
+
+test('playtest catalog uses server records over matching browser decks', () => {
+  const state = {};
+  const context = loadPlaytestFunctions(['updateDeckCatalog'], {
+    state,
+    browserDecks: [{ id: 'one', name: 'Old copy' }, { id: 'two', name: 'Browser only' }],
+    serverDecks: [{ id: 'one', name: 'Current deck', owner: 'Alex' }],
+  });
+  context.updateDeckCatalog();
+  assert.equal(state.deckCatalog.length, 2);
+  assert.equal(state.deckCatalog.find((deck) => deck.id === 'one').name, 'Current deck');
+  assert.equal(state.deckCatalog.find((deck) => deck.id === 'one').source, 'server');
+  assert.equal(state.deckCatalog.find((deck) => deck.id === 'two').source, 'browser');
+});
+
+test('playtest ignores a previous account catalog response and keeps browser decks on errors', async () => {
+  const state = { deckId: '', deckCatalog: [] };
+  const deckStatusEl = {};
+  let resolveResponse;
+  const context = loadPlaytestFunctions(['updateDeckCatalog', 'refreshDeckCatalog'], {
+    state, deckStatusEl, deckSelect: { value: '' }, user: { username: 'first' },
+    catalogRequestId: 0, browserDecks: [{ id: 'local', name: 'Local' }], serverDecks: [],
+    loadDeckCatalog: () => {}, renderDeckOptions: () => {},
+    fetch: () => new Promise((resolve) => { resolveResponse = resolve; }),
+  });
+  const first = context.refreshDeckCatalog();
+  context.user = null;
+  await context.refreshDeckCatalog();
+  resolveResponse({ ok: true, json: async () => ({ decks: [{ id: 'server', name: 'Old account' }] }) });
+  await first;
+  assert.equal(state.deckCatalog.length, 1);
+  assert.equal(state.deckCatalog[0].source, 'browser');
+  assert.match(deckStatusEl.textContent, /log in/i);
+
+  context.user = { username: 'second' };
+  const failed = context.refreshDeckCatalog();
+  resolveResponse({ ok: false, json: async () => ({ error: 'Deck service unavailable.' }) });
+  await failed;
+  assert.match(deckStatusEl.textContent, /Deck service unavailable/);
+  assert.equal(state.deckCatalog[0].id, 'local');
+});
+
+test('playtest loads full server decks and leaves sessions intact on failure or stale requests', async () => {
+  const state = { deckId: 'original', deckName: 'Original', deckCatalog: [{ id: 'one', name: 'Current', source: 'server' }], zones: {} };
+  let resolveResponse;
+  let status = '';
+  let fetchedUrl = '';
+  const context = loadPlaytestFunctions(['normalizeDeckCardEntry', 'normalizeDeckRecord', 'expandDeckCards', 'loadDeckIntoSession'], {
+    state, deckLoadRequestId: 0, shuffleSeedInput: { value: '' },
+    fetch: (url) => { fetchedUrl = url; return new Promise((resolve) => { resolveResponse = resolve; }); },
+    setStatus: (value) => { status = value; },
+    makeCardInstance: (card, zone, options) => ({ ...card, zone, isCommanderCard: options.isCommanderCard }),
+    shuffleArray: (cards) => cards,
+    commitMutation: (callback) => callback(),
+    hydrateLoadedDeckCardFaces: () => {},
+  });
+  const failed = context.loadDeckIntoSession('one');
+  resolveResponse({ ok: false, json: async () => ({ error: 'Full record missing.' }) });
+  await failed;
+  assert.equal(state.deckId, 'original');
+  assert.match(status, /Full record missing.*current session was not changed/i);
+
+  const stale = context.loadDeckIntoSession('one');
+  context.deckLoadRequestId += 1;
+  resolveResponse({ ok: true, json: async () => ({ deck: { id: 'one', name: 'Current', cards: [{ name: 'Island' }] } }) });
+  await stale;
+  assert.equal(state.deckId, 'original');
+
+  const loaded = context.loadDeckIntoSession('one');
+  resolveResponse({ ok: true, json: async () => ({ deck: {
+    id: 'one', name: 'Current', commander: { name: 'Leader' },
+    cards: [{ name: 'Island', count: 2 }, { name: 'Double', cardFaces: [{ name: 'Front' }, { name: 'Back' }] }],
+  } }) });
+  await loaded;
+  assert.equal(fetchedUrl, '/api/decks/detail?id=one');
+  assert.equal(state.deckId, 'one');
+  assert.equal(state.zones.library.length, 3);
+  assert.equal(state.zones.command[0].name, 'Leader');
+  assert.equal(state.zones.library.find((card) => card.name === 'Double').cardFaces[1].name, 'Back');
+});
+
+test('playtest hydrates missing faces without replacing saved art or unrelated sessions', async () => {
+  const card = { instanceId: 'one', name: 'Front', cardFaces: [], imageUri: 'saved-print', imageSmallUri: 'saved-small' };
+  const unrelated = { instanceId: 'other', name: 'Front', cardFaces: [], imageUri: 'other-print' };
+  const state = { deckId: 'deck', zones: { library: [card, unrelated] } };
+  let saved = 0;
+  let request;
+  const context = loadPlaytestFunctions(['hydrateLoadedDeckCardFaces'], {
+    state, user: { username: 'test' }, zoneNames: ['library'], deckStatusEl: {},
+    fetch: async (url, options) => {
+      request = { url, body: JSON.parse(options.body) };
+      return { ok: true, json: async () => ({ cards: [{ name: 'Front // Back', cardFaces: [
+        { name: 'Front', imageUri: 'default-front' }, { name: 'Back', imageUri: 'default-back' },
+      ] }] }) };
+    },
+    renderAll: () => {}, saveSession: () => { saved += 1; },
+  });
+  await context.hydrateLoadedDeckCardFaces('deck', [card]);
+  assert.equal(request.url, '/api/deck-cards');
+  assert.deepEqual(request.body.names, ['Front']);
+  assert.equal(card.cardFaces[0].imageUri, 'saved-print');
+  assert.equal(card.cardFaces[1].imageUri, 'default-back');
+  assert.equal(unrelated.cardFaces.length, 0);
+  assert.equal(saved, 1);
+});
+
+test('playtest reports card service failures without discarding the session', async () => {
+  const card = { instanceId: 'one', name: 'Front', cardFaces: [] };
+  const state = { deckId: 'deck', zones: { library: [card] } };
+  const deckStatusEl = {};
+  const context = loadPlaytestFunctions(['hydrateLoadedDeckCardFaces'], {
+    state, deckStatusEl, user: { username: 'test' }, zoneNames: ['library'],
+    fetch: async () => ({ ok: false, json: async () => ({ error: 'Card lookup unavailable.' }) }),
+  });
+  await context.hydrateLoadedDeckCardFaces('deck', [card]);
+  assert.match(deckStatusEl.textContent, /Card lookup unavailable.*session remains playable/i);
+  assert.equal(state.zones.library[0], card);
+});
+
+test('deck health estimates include both commanders and card faces, but exclude tokens and maybeboard', () => {
+    const builder = fs.readFileSync(`${__dirname}\\deckbuilder.js`, 'utf8');
+    const declarations = ['isDeckHealthLand', 'getDeckBuilderHealth', 'getDeckRecommendationIdentity', 'getAvailableDeckRecommendations'].map((name) => {
+      const match = builder.match(new RegExp(`^  function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?^  \\}`, 'm'));
+      assert.ok(match, `Missing function: ${name}`);
+      return match[0];
+    });
+    const context = vm.createContext({
+      getCardOracleTexts: (card) => [card.oracleText || '', ...(card.cardFaces || []).map((face) => face.oracleText || '')],
+      getDeckCardManaValue: (card) => card.manaValue,
+      getIdentityKey: (name) => String(name || '').toLowerCase(),
+    });
+    vm.runInContext(declarations.join('\n'), context);
+    const deck = {
+      commander: { name: 'First', typeLine: 'Legendary Creature', manaValue: 4, colorIdentity: ['W'], oracleText: 'Draw a card.' },
+      secondCommander: { name: 'Partner', typeLine: 'Legendary Creature', manaValue: 2, colorIdentity: ['U'], oracleText: 'Destroy target creature.' },
+      cards: [
+        { name: 'Land', typeLine: 'Artifact Land', manaValue: 0 },
+        { name: 'Rock', typeLine: 'Artifact', manaValue: 2, oracleText: '{T}: Add {C}.' },
+        { name: 'Faces', typeLine: 'Creature // Creature', manaValue: 3, cardFaces: [{ typeLine: 'Creature', oracleText: '' }, { oracleText: 'Draw two cards.' }] },
+        { name: 'Token', isToken: true, oracleText: 'Draw a card.' },
+      ],
+      maybeboard: [{ name: 'Maybe', oracleText: 'Draw a card.' }],
+      tokens: [{ name: 'Token', oracleText: 'Draw a card.' }],
+    };
+    const health = context.getDeckBuilderHealth(deck);
+    assert.equal(health.lands, 1);
+    assert.equal(health.ramp, 1);
+    assert.equal(health.draw, 2);
+    assert.equal(health.removal, 1);
+    assert.equal(health.curve, 2.75);
+    assert.equal(context.getDeckRecommendationIdentity(deck), 'wu');
+    assert.equal(context.getDeckRecommendationIdentity({ commander: { colorIdentity: [] } }), 'c');
+    const cards = context.getAvailableDeckRecommendations(deck, { identity: 'wu', cards: [
+      { name: 'First', isCommanderLegal: true, colorIdentity: [] }, { name: 'Maybe', isCommanderLegal: true, colorIdentity: [] },
+      { name: 'New', oracleId: 'new-id', isCommanderLegal: true, colorIdentity: ['U'] }, { name: 'New', isCommanderLegal: true, colorIdentity: [] },
+      { name: 'Off-color', isCommanderLegal: true, colorIdentity: ['G'] },
+      { name: 'Unknown color', isCommanderLegal: true },
+      { name: 'Banned', isCommanderLegal: false, colorIdentity: [] }, { name: 'Token', isCommanderLegal: true, isToken: true, colorIdentity: [] },
+    ] });
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].name, 'New');
+    const priced = context.getAvailableDeckRecommendations({}, { identity: 'wu', maxPrice: '5.00', cards: [
+      { name: 'Boundary', isCommanderLegal: true, colorIdentity: [], priceUsd: '5.00' },
+      { name: 'Over', isCommanderLegal: true, colorIdentity: [], priceUsd: '5.01' },
+      { name: 'Missing', isCommanderLegal: true, colorIdentity: [], priceUsd: null },
+      { name: 'Off-color', isCommanderLegal: true, colorIdentity: ['R'], priceUsd: '1.00' },
+    ] });
+    assert.deepEqual(Array.from(priced, (card) => card.name), ['Boundary']);
+});
+
+test('deck health targets compare actual values and recommendation adds respect ownership', async () => {
+  const builder = fs.readFileSync(`${__dirname}\\deckbuilder.js`, 'utf8');
+  const declarations = ['renderDeckBuilderRecommendations', 'addCardToMaybeboard'].map((name) => {
+    const match = builder.match(new RegExp(`^  (?:async )?function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?^  \\}`, 'm'));
+    assert.ok(match, `Missing function: ${name}`);
+    return match[0];
+  });
+  const elements = {};
+  for (const [category, target] of Object.entries({ lands: '36', ramp: '10', draw: '10', removal: '8', curve: '3.5' })) {
+    elements[`deck-target-${category}`] = { value: target, validity: { valid: true } };
+    elements[`deck-health-${category}`] = { textContent: '' };
+  }
+  const status = {};
+  let saved = null;
+  const context = vm.createContext({
+    document: { getElementById: (id) => elements[id] },
+    deckBuilderHealth: { querySelectorAll: () => [] },
+    deckBuilderRecommendationStatus: status,
+    deckBuilderRecommendationResults: {},
+    deckBuilderRecommendationMore: {},
+    deckBuilderRecommendationState: null,
+    deckBuilderUser: { username: 'owner' },
+    getDeckBuilderHealth: () => ({ lands: 36, ramp: 9, draw: 10, removal: 8, curve: 3.501 }),
+    canCurrentUserEditDeck: (deck) => deck.ownerUserId === 'owner',
+    getDeckReadOnlyMessage: () => 'Read-only',
+    setDeckBuilderSaveStatus: (message) => { status.message = message; },
+    getIdentityKey: (name) => name.toLowerCase(),
+    persistDeckBuilderRecord: (deck) => { saved = deck; },
+  });
+  vm.runInContext(declarations.join('\n'), context);
+  const deck = { ownerUserId: 'owner', commander: { name: 'Commander' }, maybeboard: [] };
+  context.renderDeckBuilderRecommendations(deck);
+  assert.match(elements['deck-health-lands'].textContent, /on target/);
+  assert.match(elements['deck-health-ramp'].textContent, /below target/);
+  assert.match(elements['deck-health-curve'].textContent, /above target/);
+  elements['deck-target-ramp'].value = '9';
+  context.renderDeckBuilderRecommendations(deck);
+  assert.match(elements['deck-health-ramp'].textContent, /on target/);
+  elements['deck-target-ramp'].value = '';
+  context.renderDeckBuilderRecommendations(deck);
+  assert.match(elements['deck-health-ramp'].textContent, /valid target/);
+  assert.equal(await context.addCardToMaybeboard({ ...deck, ownerUserId: 'other' }, { name: 'New' }), false);
+  assert.equal(status.message, 'Read-only');
+  assert.equal(saved, null);
+  assert.equal(await context.addCardToMaybeboard(deck, { name: 'New' }), true);
+  assert.equal(saved.maybeboard[0].name, 'New');
+  assert.equal(await context.addCardToMaybeboard(saved, { name: 'New' }), false);
+});
+
+test('recommendation search verifies both selected commanders and ignores stale responses', async () => {
+  const builder = fs.readFileSync(`${__dirname}\\deckbuilder.js`, 'utf8');
+  const declarations = ['getDeckRecommendationIdentity', 'loadDeckBuilderRecommendations'].map((name) => {
+    const match = builder.match(new RegExp(`^  (?:async )?function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?^  \\}`, 'm'));
+    assert.ok(match, `Missing function: ${name}`);
+    return match[0];
+  });
+  const deck = {
+    id: 'deck', commander: { name: 'First', colorIdentity: [] },
+    secondCommander: { name: 'Partner', colorIdentity: [] },
+  };
+  const searched = [];
+  let release;
+  const inputs = [
+    { dataset: { filter: 'maxPrice' }, value: '' },
+    { dataset: { filter: 'cardType' }, value: '' },
+    { dataset: { filter: 'minManaValue' }, value: '' },
+    { dataset: { filter: 'maxManaValue' }, value: '' },
+    { dataset: { filter: 'rarity' }, value: '' },
+    { dataset: { filter: 'excludeGameChangers' }, type: 'checkbox', checked: false },
+    { dataset: { filter: 'sort' }, value: 'edhrec' },
+  ];
+  const context = vm.createContext({
+    URLSearchParams, activeDeckBuilderRecord: deck, deckBuilderUser: { username: 'owner' },
+    deckBuilderRecommendationState: null, deckBuilderRecommendationRequestId: 0,
+    deckBuilderRecommendationFilters: { querySelectorAll: () => inputs },
+    ensureActiveDeckBuilderRecord: () => deck,
+    getDeckRecommendationKey: (value) => value?.id,
+    renderDeckBuilderRecommendations: () => {},
+    fetchDeckCardByName: async (name) => ({ name, isCommanderLegal: true, colorIdentity: name === 'First' ? ['W'] : ['U'] }),
+    deckBuilderCardRequest: async (url) => { searched.push(url); return { cards: [], hasMore: false }; },
+  });
+  vm.runInContext(declarations.join('\n'), context);
+  await context.loadDeckBuilderRecommendations('ramp');
+  assert.equal(new URLSearchParams(searched[0].split('?')[1]).get('identity'), 'wu');
+  context.fetchDeckCardByName = async () => null;
+  await context.loadDeckBuilderRecommendations('draw');
+  assert.equal(searched.length, 1);
+  assert.match(context.deckBuilderRecommendationState.error, /Unable to verify First/);
+  context.fetchDeckCardByName = () => new Promise((resolve) => { release = resolve; });
+  const pending = context.loadDeckBuilderRecommendations('draw');
+  context.activeDeckBuilderRecord = { id: 'different-deck' };
+  release({ name: 'First', isCommanderLegal: true, colorIdentity: ['W'] });
+  await pending;
+  assert.equal(searched.length, 1);
+  context.activeDeckBuilderRecord = deck;
+  context.fetchDeckCardByName = async (name) => ({ name, isCommanderLegal: true, colorIdentity: [] });
+  inputs[0].value = '5.00';
+  inputs[1].value = 'creature';
+  inputs[2].value = '1';
+  inputs[3].value = '3';
+  inputs[4].value = 'rare';
+  inputs[5].checked = true;
+  inputs[6].value = 'usd';
+  context.deckBuilderCardRequest = async (url) => { searched.push(url); return { cards: [], hasMore: true }; };
+  await context.loadDeckBuilderRecommendations('draw');
+  await context.loadDeckBuilderRecommendations('draw', true);
+  assert.equal(new URLSearchParams(searched[1].split('?')[1]).get('maxPrice'), '5.00');
+  assert.equal(new URLSearchParams(searched[2].split('?')[1]).get('maxPrice'), '5.00');
+  assert.equal(new URLSearchParams(searched[2].split('?')[1]).get('page'), '2');
+  const pageFilters = new URLSearchParams(searched[2].split('?')[1]);
+  for (const [key, value] of Object.entries({ cardType: 'creature', minManaValue: '1', maxManaValue: '3', rarity: 'rare', excludeGameChangers: '1', sort: 'usd' })) {
+    assert.equal(pageFilters.get(key), value);
+  }
+  inputs[0].value = '1.001';
+  await context.loadDeckBuilderRecommendations('draw');
+  assert.match(context.deckBuilderRecommendationState.error, /valid maximum USD price/);
+  assert.equal(searched.length, 3);
+  inputs[0].value = '';
+  inputs[2].value = '4';
+  await context.loadDeckBuilderRecommendations('draw');
+  assert.match(context.deckBuilderRecommendationState.error, /minimum cannot exceed the maximum/);
+  assert.equal(searched.length, 3);
+});
+
+test('changing recommendation filters clears results and rejects an in-flight response', async () => {
+  const builder = fs.readFileSync(`${__dirname}\\deckbuilder.js`, 'utf8');
+  const load = builder.match(/^  async function loadDeckBuilderRecommendations\([^\n]*\) \{[\s\S]*?^  \}/m);
+  const listener = builder.match(/^  deckBuilderRecommendationFilters\?\.addEventListener\('input', \(\) => \{[\s\S]*?^  \}\);/m);
+  assert.ok(load);
+  assert.ok(listener);
+  const deck = { id: 'deck', commander: { name: 'Commander' } };
+  let onInput;
+  let release;
+  const context = vm.createContext({
+    URLSearchParams, activeDeckBuilderRecord: deck, deckBuilderUser: { username: 'owner' },
+    deckBuilderRecommendationState: null, deckBuilderRecommendationRequestId: 0,
+    deckBuilderRecommendationFilters: {
+      querySelectorAll: () => [{ dataset: { filter: 'maxPrice' }, value: '5.00' }],
+      addEventListener: (_event, callback) => { onInput = callback; },
+    },
+    ensureActiveDeckBuilderRecord: () => deck, getDeckRecommendationKey: (value) => value?.id,
+    getDeckRecommendationIdentity: () => 'c', renderDeckBuilderRecommendations: () => {},
+    fetchDeckCardByName: async () => ({ isCommanderLegal: true, colorIdentity: [] }),
+    deckBuilderCardRequest: () => new Promise((resolve) => { release = resolve; }),
+  });
+  vm.runInContext(`${load[0]}\n${listener[0]}`, context);
+  const pending = context.loadDeckBuilderRecommendations('draw');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(release);
+  onInput();
+  release({ cards: [{ name: 'Stale' }], hasMore: false });
+  await pending;
+  assert.equal(context.deckBuilderRecommendationState, null);
+});
+
+test('suggestion cards render artwork and escaped rules for both faces without deck actions', () => {
+  const builder = fs.readFileSync(`${__dirname}\\deckbuilder.js`, 'utf8');
+  const match = builder.match(/^  function renderDeckCardRow\([^\n]*\) \{[\s\S]*?^  \}/m);
+  assert.ok(match);
+  const escape = (value) => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+  const context = vm.createContext({
+    escapeHtml: escape, cardImageUrl: (url) => `/proxy?url=${url}`, getDeckCardRulesText: () => '',
+    getDeckCardStatLine: () => '', formatCommanderBuilderRichText: escape,
+  });
+  vm.runInContext(match[0], context);
+  const html = context.renderDeckCardRow({
+    name: 'Front // Back', typeLine: 'Creature // Land', isCommanderLegal: true,
+    cardFaces: [
+      { name: 'Front', typeLine: 'Creature', imageUri: 'front', oracleText: 'Draw <one>.' },
+      { name: 'Back', typeLine: 'Land', imageUri: 'back', oracleText: 'Add {U}.' },
+    ],
+  }, { isSelected: true, readOnly: true, recommendationIndex: 0, recommendationReason: 'Draw' });
+  assert.match(html, /\/proxy\?url=front/);
+  assert.match(html, /\/proxy\?url=back/);
+  assert.match(html, /Draw &lt;one>/);
+  assert.match(html, /Add \{U\}/);
+  assert.match(html, /data-recommendation-add="0" disabled/);
+  assert.match(html, /Nonfoil price unavailable/);
+  assert.doesNotMatch(html, /data-card-id=|data-change-art-id=/);
+  const priced = context.renderDeckCardRow({ name: 'Priced', priceUsd: '5.00' }, { recommendationIndex: 0 });
+  assert.match(priced, /Nonfoil: \$5\.00 USD/);
+});
+
+test('product menus show readable names and expose the full list on mobile', () => {
+  const builder = fs.readFileSync(`${__dirname}\\deckbuilder.js`, 'utf8');
+  const names = ['renderDeckBuilderProductMenu', 'getDeckBuilderPreconOptions'];
+  const declarations = names.map((name) => {
+    const match = builder.match(new RegExp(`^  function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?^  \\}`, 'm'));
+    assert.ok(match, `Missing function: ${name}`);
+    return match[0];
+  });
+  let mobile = false;
+  const context = vm.createContext({
+    isMobileDropdownMode: () => mobile,
+    escapeHtml: (text) => String(text).replace(/&/g, '&amp;').replace(/"/g, '&quot;'),
+    syncMobileLookupSelect: () => {},
+  });
+  vm.runInContext(declarations.join('\n'), context);
+  const duplicates = context.getDeckBuilderPreconOptions([
+    { name: 'Same', code: 'ABC', fileName: 'one' },
+    { name: 'Same', code: 'ABC', fileName: 'two' },
+  ]);
+  assert.notEqual(duplicates[0].label, duplicates[1].label);
+  const options = Array.from({ length: 101 }, (_, index) => ({ label: `Deck ${index}`, value: `file${index}` }));
+  const menu = { innerHTML: '', insertAdjacentHTML(_position, html) { this.innerHTML += html; }, closest() { return {}; } };
+  context.renderDeckBuilderProductMenu({ value: '' }, menu, options);
+  assert.match(menu.innerHTML, /data-value="Deck 0"/);
+  assert.doesNotMatch(menu.innerHTML, /data-value="file0"/);
+  assert.match(menu.innerHTML, /Type to filter 101 products/);
+  mobile = true;
+  context.renderDeckBuilderProductMenu({ value: '' }, menu, options);
+  assert.match(menu.innerHTML, /data-value="Deck 100"/);
+  context.renderDeckBuilderProductMenu({ value: 'Deck 100' }, menu, options);
+  assert.match(menu.innerHTML, /data-value="Deck 100"/);
+  assert.doesNotMatch(menu.innerHTML, /data-value="Deck 99"/);
+});

@@ -1,4 +1,250 @@
 (function () {
+  function getCommanderConfidence(games) {
+    if (games >= 15) {
+      return { label: 'High', levelClass: 'high', score: 3, percent: 100 };
+    }
+    if (games >= 6) {
+      return { label: 'Medium', levelClass: 'medium', score: 2, percent: 65 };
+    }
+    return { label: 'Low', levelClass: 'low', score: 1, percent: 35 };
+  }
+
+  function renameIdentityValue(value, sourceKey, replacementValue) {
+    const rawValue = String(value || '').trim();
+    if (!rawValue) {
+      return '';
+    }
+
+    return getIdentityKey(rawValue) === sourceKey ? replacementValue : rawValue;
+  }
+
+  function renameIdentityList(value, sourceKey, replacementValue) {
+    const values = Array.isArray(value) ? value : String(value || '').split(',');
+    return values
+      .map((entry) => renameIdentityValue(entry, sourceKey, replacementValue))
+      .filter(Boolean);
+  }
+
+  function renameIdentityValues(value, { sourceKey, replacementValue, type }, parentKey = '') {
+    if (Array.isArray(value)) {
+      if (type === 'player' && isPlayerIdentityListParent(parentKey)) {
+        return renameIdentityList(value, sourceKey, replacementValue);
+      }
+
+      return value.map((entry) => renameIdentityValues(entry, { sourceKey, replacementValue, type }, parentKey));
+    }
+
+    if (!value || typeof value !== 'object') {
+      return value;
+    }
+
+    const renamedValue = {};
+    Object.entries(value).forEach(([key, nestedValue]) => {
+      if (type === 'player' && isPlayerIdentityField(key)) {
+        renamedValue[key] = renameIdentityValue(nestedValue, sourceKey, replacementValue);
+        return;
+      }
+
+      if (type === 'commander' && isCommanderIdentityField(key)) {
+        renamedValue[key] = renameIdentityValue(nestedValue, sourceKey, replacementValue);
+        return;
+      }
+
+      renamedValue[key] = renameIdentityValues(nestedValue, { sourceKey, replacementValue, type }, key);
+    });
+
+    return renamedValue;
+  }
+
+  function mergeDeckListsByCommander(deckLists) {
+    const mergedDeckLists = new Map();
+
+    (Array.isArray(deckLists) ? deckLists : [])
+      .map(normalizeDeckListEntry)
+      .filter(Boolean)
+      .forEach((entry) => {
+        const commanderKey = getIdentityKey(entry.commander);
+        if (!commanderKey) {
+          return;
+        }
+
+        if (!mergedDeckLists.has(commanderKey)) {
+          mergedDeckLists.set(commanderKey, entry);
+          return;
+        }
+
+        const existingEntry = mergedDeckLists.get(commanderKey);
+        mergedDeckLists.set(commanderKey, {
+          ...existingEntry,
+          commander: existingEntry.commander || entry.commander,
+          owner: existingEntry.owner || entry.owner,
+          url: existingEntry.url || entry.url,
+        });
+      });
+
+    return Array.from(mergedDeckLists.values());
+  }
+
+  function renameCommanderPowerLevels(powerLevels, sourceKey, replacementValue) {
+    const renamedPowerLevels = {};
+    const replacementKey = getIdentityKey(replacementValue);
+    let sourceValue = null;
+    let replacementExistingValue = null;
+
+    Object.entries(powerLevels && typeof powerLevels === 'object' ? powerLevels : {}).forEach(([commander, value]) => {
+      if (typeof value !== 'number' || Number.isNaN(value)) {
+        return;
+      }
+
+      const commanderKey = getIdentityKey(commander);
+      if (!commanderKey) {
+        return;
+      }
+
+      if (commanderKey === sourceKey) {
+        sourceValue = value;
+        return;
+      }
+
+      if (commanderKey === replacementKey) {
+        replacementExistingValue = value;
+        return;
+      }
+
+      renamedPowerLevels[normalizeIdentityLabel(commander)] = value;
+    });
+
+    if (replacementExistingValue !== null || sourceValue !== null) {
+      renamedPowerLevels[replacementValue] = replacementExistingValue !== null ? replacementExistingValue : sourceValue;
+    }
+
+    return renamedPowerLevels;
+  }
+
+  function renameAppStateIdentity(state, { type, sourceKey, replacementValue }) {
+    const renamedDeckLists = renameIdentityValues(Array.isArray(state?.deckLists) ? state.deckLists : [], {
+      sourceKey,
+      replacementValue,
+      type,
+    }, 'deckLists');
+
+    return {
+      games: renameIdentityValues(Array.isArray(state?.games) ? state.games : [], {
+        sourceKey,
+        replacementValue,
+        type,
+      }, 'games'),
+      powerLevels: type === 'commander'
+        ? renameCommanderPowerLevels(state?.powerLevels, sourceKey, replacementValue)
+        : { ...(state?.powerLevels && typeof state.powerLevels === 'object' ? state.powerLevels : {}) },
+      deckLists: type === 'commander' ? mergeDeckListsByCommander(renamedDeckLists) : renamedDeckLists,
+      records: renameIdentityValues(Array.isArray(state?.records) ? state.records : [], {
+        sourceKey,
+        replacementValue,
+        type,
+      }, 'records'),
+      draftResults: renameIdentityValues(Array.isArray(state?.draftResults) ? state.draftResults : [], {
+        sourceKey,
+        replacementValue,
+        type,
+      }, 'draftResults'),
+    };
+  }
+
+  function renameActiveGameStateIdentity(state, { type, sourceKey, replacementValue }) {
+    if (!state || typeof state !== 'object') {
+      return null;
+    }
+
+    return normalizeActiveGameStateData({
+      ...state,
+      players: (Array.isArray(state.players) ? state.players : []).map((player) => ({
+        ...player,
+        name: type === 'player' ? renameIdentityValue(player?.name, sourceKey, replacementValue) : player?.name,
+        commander: type === 'commander' ? renameIdentityValue(player?.commander, sourceKey, replacementValue) : player?.commander,
+        killedPlayers: type === 'player' ? renameIdentityList(player?.killedPlayers || [], sourceKey, replacementValue) : player?.killedPlayers || [],
+      })),
+    });
+  }
+
+  function setIdentityRenameStatus(element, message, tone = 'muted') {
+    if (!element) {
+      return;
+    }
+
+    element.textContent = message;
+    element.classList.remove('status-muted', 'status-success', 'status-error', 'status-neutral');
+    element.classList.add(`status-${tone}`);
+  }
+
+  async function handleIdentityRenameSubmit({ type, currentInput, nextInput, statusElement }) {
+    const subjectLabel = type === 'player' ? 'player' : 'commander';
+    const currentValue = String(currentInput?.value || '').trim();
+    const nextValue = String(nextInput?.value || '').trim();
+
+    if (!currentValue || !nextValue) {
+      setIdentityRenameStatus(statusElement, `Enter both the current ${subjectLabel} name and the new one.`, 'error');
+      return;
+    }
+
+    const sourceKey = getIdentityKey(currentValue);
+    const replacementKey = getIdentityKey(nextValue);
+    const knownOptions = type === 'player' ? getKnownPlayerOptions() : getKnownCommanderOptions();
+    const matchingCurrentValue = knownOptions.find((value) => getIdentityKey(value) === sourceKey) || '';
+    const matchingReplacementValue = knownOptions.find((value) => getIdentityKey(value) === replacementKey) || '';
+
+    if (!matchingCurrentValue) {
+      setIdentityRenameStatus(statusElement, `Couldn't find that ${subjectLabel} in saved data.`, 'error');
+      return;
+    }
+
+    const mergeNotice = matchingReplacementValue && replacementKey !== sourceKey
+      ? ` Existing ${subjectLabel} data for ${matchingReplacementValue} will be merged into the renamed identity.`
+      : '';
+    const confirmed = await promptLiveConfirm(
+      `Rename ${matchingCurrentValue} to ${nextValue}? This updates saved games, records, deck lists${type === 'commander' ? ', commander power levels,' : ''} and any live game saved on this device.${mergeNotice}`,
+      {
+        title: `Rename ${subjectLabel}`,
+        confirmLabel: `Rename ${subjectLabel}`,
+        cancelLabel: 'Cancel',
+      },
+    );
+
+    if (!confirmed) {
+      setIdentityRenameStatus(statusElement, `Rename cancelled. ${matchingCurrentValue} was not changed.`, 'muted');
+      return;
+    }
+
+    appState = normalizeAppStateData(renameAppStateIdentity(appState, {
+      type,
+      sourceKey,
+      replacementValue: nextValue,
+    }));
+    persistLocalState(appState);
+
+    persistActiveGameState(renameActiveGameStateIdentity(activeGameState, {
+      type,
+      sourceKey,
+      replacementValue: nextValue,
+    }));
+    persistActiveGameUndoState(activeGameUndoState.map((snapshot) => renameActiveGameStateIdentity(snapshot, {
+      type,
+      sourceKey,
+      replacementValue: nextValue,
+    })).filter(Boolean));
+
+    refresh();
+
+    if (currentInput) {
+      currentInput.value = nextValue;
+    }
+    if (nextInput) {
+      nextInput.value = '';
+    }
+
+    setIdentityRenameStatus(statusElement, `${matchingCurrentValue} is now stored as ${nextValue}.`, 'success');
+  }
+
   const searchInput = document.getElementById('commander-search');
   const tableBody = document.getElementById('commander-stats-body');
   const renameForm = document.getElementById('commander-rename-form');
@@ -32,183 +278,56 @@
     });
   });
 
-  function getCommanderStatsData(games) {
-    const cacheBucket = getDerivedCacheBucket(games);
-    if (cacheBucket.commanderStatsData) {
-      return cacheBucket.commanderStatsData;
+  let user;
+  let data = null;
+  let requestId = 0;
+
+  function commanderLabel(commander) {
+    try {
+      return buildDeckListLinkOrText(commander);
+    } catch (error) {
+      return escapeHtml(commander);
     }
-
-    const rawCommanders = [];
-    games.forEach((game) => {
-      getGameRows(game).forEach((row) => {
-        const commander = (row.commander || '').trim();
-        if (commander) rawCommanders.push(commander);
-      });
-    });
-
-    const commanderMap = buildCanonicalIdentityMapFromValues([
-      ...rawCommanders,
-      ...getKnownCommanderOptions(),
-    ]);
-    const stats = {};
-
-    games.forEach((game) => {
-      const firstBlood = getGameFirstBloodInfo(game);
-      getGameRows(game).forEach((row) => {
-        const commander = canonicalizeIdentityValue((row.commander || '').trim(), commanderMap);
-        if (!commander) return;
-
-        if (!stats[commander]) {
-          stats[commander] = {
-            games: 0,
-            wins: 0,
-            points: 0,
-            kills: 0,
-            firstBloods: 0,
-            placementTotal: 0,
-            placementScoreTotal: 0,
-            placementGames: 0,
-            winTurnTotal: 0,
-            winTurnCount: 0,
-            winTurns: [],
-          };
-        }
-
-        stats[commander].games += 1;
-        if (Array.isArray(game.finishOrder) && game.finishOrder[0] === row.player) {
-          stats[commander].wins += 1;
-          const winningTurn = parseOptionalPositiveInteger(game?.liveSummary?.turnNumber);
-          if (winningTurn) {
-            stats[commander].winTurnTotal += winningTurn;
-            stats[commander].winTurnCount += 1;
-            stats[commander].winTurns.push(winningTurn);
-          }
-        }
-
-        if (Array.isArray(game.finishOrder) && game.finishOrder.length) {
-          const place = game.finishOrder.indexOf(row.player) + 1;
-          if (place > 0) {
-            stats[commander].points += getPlacementPoints(place);
-            stats[commander].placementTotal += place;
-            stats[commander].placementGames += 1;
-
-            const playerCount = game.finishOrder.length;
-            const placementScore = playerCount > 1 ? 1 - ((place - 1) / (playerCount - 1)) : 1;
-            stats[commander].placementScoreTotal += placementScore;
-          }
-        }
-
-        const kills = typeof row.kills === 'number' && !Number.isNaN(row.kills) ? row.kills : 0;
-        stats[commander].kills += kills;
-        if (firstBlood?.actorPlayer === row.player) {
-          stats[commander].firstBloods += 1;
-        }
-      });
-    });
-
-    cacheBucket.commanderStatsData = stats;
-    return stats;
   }
 
-  function getCommanderActualPower(commanderStats) {
-    const entries = Object.entries(commanderStats);
-    if (!entries.length) return {};
-
-    const maxKillsPerGame = Math.max(...entries.map(([, stat]) => (stat.games ? stat.kills / stat.games : 0)));
-    const actual = {};
-    entries.forEach(([commander, stat]) => {
-      const winRate = stat.games ? stat.wins / stat.games : 0;
-      const killsPerGame = stat.games ? stat.kills / stat.games : 0;
-      const killScore = maxKillsPerGame ? killsPerGame / maxKillsPerGame : 0;
-      const placementScore = stat.placementGames ? stat.placementScoreTotal / stat.placementGames : 0;
-      const avgWinTurn = stat.winTurnCount ? (stat.winTurnTotal / stat.winTurnCount) : null;
-      const singleGameTurnScore = Array.isArray(stat.winTurns) && stat.winTurns.length
-        ? getMean(stat.winTurns.map((turn) => getNormalizedTurnWinScore(turn)))
-        : 0;
-      const averageTurnScore = avgWinTurn ? getNormalizedTurnWinScore(avgWinTurn) : 0;
-      const turnSpeedScore = stat.winTurnCount
-        ? ((singleGameTurnScore * 0.65) + (averageTurnScore * 0.35))
-        : (stat.wins ? getNeutralTurnWinScore() : 0);
-      const rawScore = 0.4 * winRate + 0.2 * killScore + 0.2 * placementScore + 0.2 * turnSpeedScore;
-      actual[commander] = Math.round(rawScore * 100) / 10;
-    });
-
-    return actual;
-  }
-
-  function getCalibratedCommanderActualPower(relativeActualPowers) {
-    const commanders = Object.keys(relativeActualPowers);
-    const expectedByCommander = {};
-    commanders.forEach((commander) => {
-      expectedByCommander[commander] = getCommanderExpectedPower(commander);
-    });
-
-    const overlap = commanders.filter((commander) => typeof expectedByCommander[commander] === 'number');
-    const calibrated = {};
-    if (overlap.length >= 2) {
-      const relativeValues = overlap.map((commander) => relativeActualPowers[commander]);
-      const expectedValues = overlap.map((commander) => expectedByCommander[commander]);
-      const relativeMean = getMean(relativeValues);
-      const expectedMean = getMean(expectedValues);
-      const relativeStd = getStandardDeviation(relativeValues, relativeMean);
-      const expectedStd = getStandardDeviation(expectedValues, expectedMean);
-
-      commanders.forEach((commander) => {
-        const relative = relativeActualPowers[commander];
-        const normalized = relativeStd > 0 ? (relative - relativeMean) / relativeStd : 0;
-        const targetStd = expectedStd > 0 ? expectedStd : 1;
-        calibrated[commander] = Math.round(clamp(expectedMean + (normalized * targetStd), 0, 10) * 10) / 10;
-      });
-      return calibrated;
-    }
-
-    if (overlap.length === 1) {
-      const singleExpected = expectedByCommander[overlap[0]];
-      const singleRelative = relativeActualPowers[overlap[0]];
-      const shift = singleExpected - singleRelative;
-      commanders.forEach((commander) => {
-        calibrated[commander] = Math.round(clamp(relativeActualPowers[commander] + shift, 0, 10) * 10) / 10;
-      });
-      return calibrated;
-    }
-
-    commanders.forEach((commander) => {
-      calibrated[commander] = relativeActualPowers[commander];
-    });
-    return calibrated;
-  }
-
-  function render(games) {
+  function renderMessage(message) {
     if (!tableBody) return;
+    tableBody.innerHTML = '<tr><td colspan="16"></td></tr>';
+    tableBody.querySelector('td').textContent = message;
+  }
+
+  function renderLoading() {
+    if (!tableBody) return;
+    tableBody.innerHTML = Array.from({ length: 6 }, () => `<tr>${Array.from({ length: 16 }, () => '<td><span class="table-skeleton"></span></td>').join('')}</tr>`).join('');
+  }
+
+  function render() {
+    if (!tableBody || !user || !data) return;
 
     const sortState = getTableSort('commanderStats', 'games', true);
     const searchTerm = searchInput?.value.trim().toLowerCase() || '';
-    const commanderStats = getCommanderStatsData(games);
-    const actualPowers = getCommanderActualPower(commanderStats);
-    const calibratedPowers = getCalibratedCommanderActualPower(actualPowers);
+    const actualPowers = {};
+    data.commanders.forEach((entry) => { actualPowers[entry.name] = entry.relativeActual; });
 
-    const entries = Object.entries(commanderStats)
-      .filter(([commander]) => commander.toLowerCase().includes(searchTerm))
-      .map(([commander, stat]) => {
-        const winRate = stat.games ? (stat.wins / stat.games) * 100 : 0;
-        const pointsPerGame = stat.games ? stat.points / stat.games : 0;
-        const killsPerGame = stat.games ? stat.kills / stat.games : 0;
-        const averagePlacement = stat.placementGames ? stat.placementTotal / stat.placementGames : 0;
-        const avgWinTurn = stat.winTurnCount ? (stat.winTurnTotal / stat.winTurnCount) : 0;
-        const expected = getCommanderExpectedPower(commander);
-        const actual = typeof actualPowers[commander] === 'number' ? actualPowers[commander] : 0;
-        const actualCal = typeof calibratedPowers[commander] === 'number' ? calibratedPowers[commander] : 0;
+    const entries = data.commanders
+      .filter((stat) => stat.name.toLowerCase().includes(searchTerm))
+      .map((stat) => {
+        const commander = stat.name;
+        const expected = typeof stat.expected === 'number' ? stat.expected : '';
+        const actual = stat.relativeActual || 0;
+        const actualCal = typeof stat.calibratedActual === 'number' ? stat.calibratedActual : 0;
         return {
           commander,
           games: stat.games,
           wins: stat.wins,
-          avgWinTurn,
-          pointsPerGame,
-          winRate,
+          draws: stat.draws,
+          avgWinTurn: stat.avgWinTurn,
+          pointsPerGame: stat.pointsPerGame,
+          winRate: stat.winRate,
           kills: stat.kills,
           firstBloods: stat.firstBloods,
-          kd: killsPerGame,
-          averagePlacement,
+          kd: stat.killsPerGame,
+          averagePlacement: stat.avgPlace || 0,
           expected,
           actual,
           actualCal,
@@ -229,6 +348,7 @@
         }
         case 'games': firstValue = first.games; secondValue = second.games; break;
         case 'wins': firstValue = first.wins; secondValue = second.wins; break;
+        case 'draws': firstValue = first.draws; secondValue = second.draws; break;
         case 'avgWinTurn': firstValue = first.avgWinTurn; secondValue = second.avgWinTurn; break;
         case 'pointsPerGame': firstValue = first.pointsPerGame; secondValue = second.pointsPerGame; break;
         case 'winRate': firstValue = first.winRate; secondValue = second.winRate; break;
@@ -247,10 +367,8 @@
       return sortState.descending ? -difference : difference;
     });
 
-    const rows = entries.map(({ commander, stat, avgWinTurn, pointsPerGame, actual, actualCal, expected, delta, confidence }) => {
-      const winRate = stat.games ? (stat.wins / stat.games) * 100 : 0;
-      const killsPerGame = stat.games ? stat.kills / stat.games : 0;
-      const averagePlacement = stat.placementGames ? stat.placementTotal / stat.placementGames : 0;
+    const rows = entries.map(({ commander, stat, avgWinTurn, pointsPerGame, winRate, kd, averagePlacement, actual, actualCal, expected, delta, confidence }) => {
+      const killsPerGame = kd;
       const roundedExpected = typeof expected === 'number' ? expected.toFixed(1) : '';
       const actualPower = typeof actual === 'number' ? actual.toFixed(1) : '0.0';
       const actualCalibrated = typeof actualCal === 'number' ? actualCal.toFixed(1) : '0.0';
@@ -259,9 +377,10 @@
 
       return `
         <tr>
-          <td>${buildDeckListLinkOrText(commander)}</td>
+          <td>${commanderLabel(commander)}</td>
           <td>${stat.games}</td>
           <td>${stat.wins}</td>
+          <td>${stat.draws}</td>
           <td>${avgWinTurn ? avgWinTurn.toFixed(2) : '—'}</td>
           <td>${formatPointsPerGame(pointsPerGame)}</td>
           <td>${formatPercent(winRate)}</td>
@@ -293,28 +412,80 @@
         </tr>`;
     }).join('');
 
-    tableBody.innerHTML = rows || '<tr><td colspan="15">No commanders match your search.</td></tr>';
+    tableBody.innerHTML = rows || '<tr><td colspan="16">No commanders match your search.</td></tr>';
     updateSortableTableIndicators('commanderStats');
+    applyResponsiveTableLabels();
   }
 
-  function handleExpectedInput(event) {
-    const input = event.target.closest('.commander-expected-input');
-    if (!input) return;
-
-    const commander = input.dataset.commander;
-    const value = parseFloat(input.value);
-    if (Number.isNaN(value)) {
-      setCommanderExpectedPower(commander, null);
-    } else {
-      setCommanderExpectedPower(commander, value);
-      input.value = Math.round(value * 10) / 10;
+  async function load() {
+    if (!user) return;
+    const currentRequest = ++requestId;
+    data = null;
+    renderLoading();
+    try {
+      const response = await fetch('/api/stats/commanders', { credentials: 'same-origin', cache: 'no-store' });
+      let body = null;
+      try {
+        body = await response.json();
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+      }
+      if (currentRequest !== requestId) return;
+      if (response.status === 401) {
+        user = null;
+        renderMessage('Log in to view commander stats.');
+        return;
+      }
+      if (!response.ok || !Array.isArray(body?.commanders)) throw new Error(body?.error || 'Commander stats are unavailable.');
+      data = body;
+      render();
+    } catch (error) {
+      if (currentRequest !== requestId) return;
+      renderMessage(error instanceof TypeError ? 'Unable to reach the commander stats service.' : error.message);
     }
   }
 
-  searchInput?.addEventListener('input', () => {
-    render(loadGames());
-  });
+  async function handleExpectedInput(event) {
+    const input = event.target.closest('.commander-expected-input');
+    if (!input || !user) return;
+
+    const commander = input.dataset.commander;
+    const parsed = parseFloat(input.value);
+    const power = Number.isNaN(parsed) ? null : Math.min(10, Math.max(0, Math.round(parsed * 10) / 10));
+    if (power !== null) input.value = power;
+    input.disabled = true;
+    try {
+      const response = await fetch('/api/commanders/power', {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ commander, power }),
+      });
+      if (!response.ok) throw new Error('Save failed.');
+      await load();
+    } catch (error) {
+      input.disabled = false;
+      input.title = 'Could not save this power level. Try again.';
+    }
+  }
+
+  searchInput?.addEventListener('input', () => render());
   tableBody?.addEventListener('change', handleExpectedInput);
+
+  window.addEventListener('commander:auth', (event) => {
+    const next = event.detail?.user || null;
+    if ((next?.username || null) === (user?.username || null) && user !== undefined) return;
+    user = next;
+    requestId += 1;
+    data = null;
+    if (!user) {
+      renderMessage('Log in to view commander stats.');
+      return;
+    }
+    load();
+  });
+
+  if (tableBody) renderMessage('Checking login...');
 
   window.CommanderStats = {
     hasView: () => Boolean(tableBody),

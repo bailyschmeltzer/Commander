@@ -1,0 +1,50 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "commander",
+  "main": "auth-worker.mjs",
+  "compatibility_date": "2026-08-27",
+  "workers_dev": true,
+  "assets": {
+    "directory": ".auth-public",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "ratelimits": [
+    {
+      "name": "LOGIN_RATE_LIMITER",
+      "namespace_id": "2187330473",
+      "simple": { "limit": 10, "period": 60 }
+    },
+    {
+      "name": "RESET_RATE_LIMITER",
+      "namespace_id": "2187330474",
+      "simple": { "limit": 3, "period": 60 }
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "AUDIT_DB",
+      "database_name": "commander-production",
+      "database_id": "bc42d6a1-f258-4d8e-92b7-bfba2f44dd23"
+    },
+    {
+      "binding": "GAMES_DB",
+      "database_name": "commander-production",
+      "database_id": "bc42d6a1-f258-4d8e-92b7-bfba2f44dd23"
+    }
+  ],
+  "secrets": {
+    "required": [
+      "SESSION_SECRET",
+      "AUTH_PLAYERS_BASE64",
+      "ADMIN_PASSWORD_SALT",
+      "ADMIN_PASSWORD_VERIFIER"
+    ]
+  },
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  }
+}

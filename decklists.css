@@ -153,6 +153,20 @@
   flex: 0 0 auto;
 }
 
+a.deck-library-open {
+  display: inline-block;
+  margin: 0;
+  padding: 6px 16px;
+  border-radius: 6px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+a.deck-library-open:hover {
+  background: #dde3ff;
+}
+
 .deck-list-delete {
   background: #ff4d4f;
   color: #fff;

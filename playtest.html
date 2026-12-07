@@ -10,6 +10,8 @@
     <link rel="apple-touch-icon" href="image.png" />
     <link rel="manifest" href="manifest.webmanifest" />
     <link rel="stylesheet" href="playtest/playtest.css?v=3" />
+    <link rel="stylesheet" href="auth.css" />
+    <script src="audit.js"></script>
   </head>
   <body class="playtest-page">
     <div class="playtest-shell">
@@ -99,6 +101,8 @@
             <summary>Deck</summary>
             <label for="playtest-deck-select">Saved deck</label>
             <select id="playtest-deck-select"></select>
+            <p id="playtest-deck-status" class="playtest-muted" role="status" aria-live="polite">Checking login...</p>
+            <button id="playtest-refresh-decks" type="button" class="playtest-secondary">Refresh decks</button>
             <label for="playtest-shuffle-seed">Shuffle seed <span class="playtest-optional">optional</span></label>
             <input id="playtest-shuffle-seed" type="text" placeholder="Repeatable shuffle" />
             <div class="playtest-library-preview-controls">
@@ -240,6 +244,8 @@
       </div>
     </div>
 
-    <script src="playtest/playtest.js?v=7"></script>
+    <script src="card-images.js"></script>
+    <script src="playtest/playtest.js?v=8"></script>
+    <script src="auth.js"></script>
   </body>
 </html>
