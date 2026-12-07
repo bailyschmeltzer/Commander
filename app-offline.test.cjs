@@ -766,7 +766,12 @@ test('commander recommendation searches retain themes across pages and report un
   const context = vm.createContext({
     URLSearchParams, activeDeckBuilderRecord: deck, deckBuilderUser: { username: 'owner' },
     deckBuilderRecommendationState: null, deckBuilderRecommendationRequestId: 0,
-    deckBuilderRecommendationFilters: { querySelectorAll: () => [] },
+    deckBuilderRecommendationFilters: { querySelectorAll: () => [
+      { dataset: { filter: 'subtype' }, value: 'Dinosaur' },
+      { dataset: { filter: 'maxPrice' }, value: '2.00' },
+      { dataset: { filter: 'cardType' }, value: 'creature' },
+      { dataset: { filter: 'excludeGameChangers' }, type: 'checkbox', checked: true },
+    ] },
     ensureActiveDeckBuilderRecord: () => deck, getDeckRecommendationKey: (value) => value?.id,
     getDeckRecommendationIdentity: () => 'c', renderDeckBuilderRecommendations() {},
     fetchDeckCardByName: async (name) => ({ name, isCommanderLegal: true, colorIdentity: [] }),
@@ -781,6 +786,11 @@ test('commander recommendation searches retain themes across pages and report un
   await context.loadDeckBuilderRecommendations('commander', true);
   assert.equal(requests[0].get('commanderThemes'), 'colorless-7');
   assert.equal(requests[1].get('commanderThemes'), 'colorless-7');
+  for (const request of requests) {
+    for (const [key, value] of Object.entries({ subtype: 'Dinosaur', maxPrice: '2.00', cardType: 'creature', excludeGameChangers: '1' })) {
+      assert.equal(request.get(key), value);
+    }
+  }
   assert.equal(requests[1].get('page'), '2');
   context.getCommanderRecommendationThemes = () => [];
   await context.loadDeckBuilderRecommendations('commander');

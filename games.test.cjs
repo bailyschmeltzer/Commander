@@ -289,15 +289,18 @@ test('commander themes produce bounded legal searches with existing filters', as
     urls.push(new URL(value));
     return Response.json({ has_more: true, data: [
       { name: 'Allowed', color_identity: [], legalities: { commander: 'legal' }, prices: { usd: '2.00' } },
+      { name: 'Over budget', color_identity: [], legalities: { commander: 'legal' }, prices: { usd: '2.01' } },
       { name: 'Off-color', color_identity: ['R'], legalities: { commander: 'legal' }, prices: { usd: '1.00' } },
     ] });
   };
   const result = await searchDeckRecommendations('commander', 'c', 2, {
-    commanderThemes: 'colorless-7,tokens,tribal-goblin', maxPrice: '5.00', sort: 'usd',
+    commanderThemes: 'colorless-7,tokens,tribal-goblin', subtype: 'Dinosaur', ability: 'ETB',
+    cardType: 'creature', minManaValue: '1', maxManaValue: '8', rarity: 'rare',
+    excludeGameChangers: '1', maxPrice: '2.00', sort: 'usd',
   }, mock);
   assert.deepEqual(result.cards.map((card) => card.name), ['Allowed']);
   assert.equal(result.hasMore, true);
-  assert.match(urls[0].searchParams.get('q'), /id<=c.*c:c -t:land mv>=7.*or o:token.*or t:"goblin".*usd<=5\.00/);
+  assert.match(urls[0].searchParams.get('q'), /id<=c.*c:c -t:land mv>=7.*or o:token.*or t:"goblin".*t:creature.*t:"Dinosaur".*is:etb.*mv>=1.*mv<=8.*r:rare.*-is:gamechanger.*usd<=2\.00/);
   assert.equal(urls[0].searchParams.get('order'), 'usd');
   assert.equal(urls[0].searchParams.get('page'), '2');
   for (const commanderThemes of ['', 'colorless-0', 'colorless-21', 'tribal-cat or id:all', 'tokens,', Array(25).fill('tokens').join(',')]) {
