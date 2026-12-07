@@ -93,26 +93,37 @@
     grid-template-columns: 1fr;
   }
 
-  .page-rankings .rankings-main-table td:last-child::before {
+  .page-rankings .rankings-main-table td:not([colspan]):last-child::before {
     content: 'Recent Performance';
-    white-space: nowrap;
+    white-space: normal;
     hyphens: none;
     overflow-wrap: normal;
     word-break: normal;
   }
 
-  .page-rankings .rankings-main-table td:last-child {
+  .page-rankings .rankings-table td,
+  .page-rankings .rankings-table td:last-child {
     grid-template-columns: minmax(132px, 164px) minmax(0, 1fr);
-    word-break: normal;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
   }
 
-  .page-rankings .rankings-table td {
-    grid-template-columns: minmax(132px, 164px) minmax(0, 1fr);
+  .page-rankings .form-dots {
+    flex-wrap: wrap;
   }
 
   .page-rankings .rankings-main-table td.rankings-games-cell {
     width: 100% !important;
     max-width: none;
     text-align: left;
+  }
+}
+
+@media (max-width: 480px) {
+  .page-rankings .rankings-table td,
+  .page-rankings .rankings-table td:last-child {
+    grid-template-columns: minmax(0, 100px) minmax(0, 1fr);
   }
 }
