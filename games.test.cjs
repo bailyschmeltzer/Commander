@@ -261,6 +261,52 @@ test('recommendation price caps validate input and filter the displayed printing
   }
 });
 
+test('recommendation searches combine subtype with ability aliases and validate input', async () => {
+  const { searchDeckRecommendations } = await import('./deck-cards-service.mjs');
+  const queries = [];
+  const mock = async (value) => {
+    queries.push(new URL(value).searchParams.get('q'));
+    return Response.json({ has_more: false, data: [] });
+  };
+  await searchDeckRecommendations('custom', 'rg', 1, { subtype: 'Dinosaur', ability: 'ETB' }, mock);
+  assert.match(queries[0], /id<=rg.*t:"Dinosaur".*is:etb/);
+  await searchDeckRecommendations('custom', 'c', 1, { ability: 'blink' }, mock);
+  assert.match(queries[1], /otag:flicker/);
+  await searchDeckRecommendations('draw', 'wu', 1, { subtype: 'Cat', ability: 'flying' }, mock);
+  assert.match(queries[2], /t:"Cat".*o:"flying"/);
+  await searchDeckRecommendations('custom', 'wu', 1, { subtype: 'Cats' }, mock);
+  assert.match(queries[3], /t:"cat"/);
+  for (const filters of [{}, { subtype: 'Cat or id:all' }, { subtype: '' }, { ability: 'x'.repeat(101) }, { ability: 'bad\ntext' }, { ability: 'flying" or id:all' }]) {
+    assert.ok((await searchDeckRecommendations('custom', 'c', 1, filters, mock)).error);
+  }
+  assert.equal(queries.length, 4);
+});
+
+test('commander themes produce bounded legal searches with existing filters', async () => {
+  const { searchDeckRecommendations } = await import('./deck-cards-service.mjs');
+  const urls = [];
+  const mock = async (value) => {
+    urls.push(new URL(value));
+    return Response.json({ has_more: true, data: [
+      { name: 'Allowed', color_identity: [], legalities: { commander: 'legal' }, prices: { usd: '2.00' } },
+      { name: 'Off-color', color_identity: ['R'], legalities: { commander: 'legal' }, prices: { usd: '1.00' } },
+    ] });
+  };
+  const result = await searchDeckRecommendations('commander', 'c', 2, {
+    commanderThemes: 'colorless-7,tokens,tribal-goblin', maxPrice: '5.00', sort: 'usd',
+  }, mock);
+  assert.deepEqual(result.cards.map((card) => card.name), ['Allowed']);
+  assert.equal(result.hasMore, true);
+  assert.match(urls[0].searchParams.get('q'), /id<=c.*c:c -t:land mv>=7.*or o:token.*or t:"goblin".*usd<=5\.00/);
+  assert.equal(urls[0].searchParams.get('order'), 'usd');
+  assert.equal(urls[0].searchParams.get('page'), '2');
+  for (const commanderThemes of ['', 'colorless-0', 'colorless-21', 'tribal-cat or id:all', 'tokens,', Array(25).fill('tokens').join(',')]) {
+    assert.ok((await searchDeckRecommendations('commander', 'c', 1, { commanderThemes }, mock)).error);
+  }
+  assert.ok((await searchDeckRecommendations('draw', 'c', 1, { commanderThemes: 'tokens' }, mock)).error);
+  assert.equal(urls.length, 1);
+});
+
 test('recommendation filters combine safely with legality, price and pagination', async () => {
   const { searchDeckRecommendations } = await import('./deck-cards-service.mjs');
   let url;

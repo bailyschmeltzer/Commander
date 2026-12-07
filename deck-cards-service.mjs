@@ -52,7 +52,30 @@ const RECOMMENDATION_QUERIES = Object.freeze({
   draw: '(o:"draw a card" or o:"draw two cards" or o:"draw cards")',
   removal: '(o:"destroy target" or o:"exile target")',
   curve: '-t:land mv<=2',
+  custom: '',
+  commander: '',
 });
+
+function commanderThemeQuery(value) {
+  const fixed = {
+    counters: '(o:"+1/+1 counter" or o:"loyalty counter" or o:"poison counter" or o:proliferate)',
+    blink: '(is:etb or otag:flicker)',
+    tokens: 'o:token',
+    graveyard: 'o:graveyard',
+    artifacts: 't:artifact',
+    enchantments: 't:enchantment',
+    spells: '(t:instant or t:sorcery)',
+    landfall: '(t:land or o:landfall)',
+  };
+  if (Object.hasOwn(fixed, value)) return fixed[value];
+  const highColorless = /^colorless-(\d{1,2})$/.exec(value);
+  if (highColorless && Number(highColorless[1]) >= 1 && Number(highColorless[1]) <= 20) {
+    return `(c:c -t:land mv>=${Number(highColorless[1])})`;
+  }
+  const tribe = /^tribal-([a-z]{2,30})$/i.exec(value);
+  if (tribe) return `t:"${tribe[1]}"`;
+  return '';
+}
 
 export async function searchDeckRecommendations(category, identity, page, filters = {}, fetchImpl = fetch) {
   if (!Object.hasOwn(RECOMMENDATION_QUERIES, category) || !/^(?:c|w?u?b?r?g?)$/.test(identity || '') || !identity) {
@@ -63,7 +86,20 @@ export async function searchDeckRecommendations(category, identity, page, filter
     return { error: 'Invalid recommendation page.' };
   }
   const { maxPrice = null, cardType = null, minManaValue = null, maxManaValue = null,
-    rarity = null, excludeGameChangers = null, sort = null } = filters;
+    rarity = null, excludeGameChangers = null, sort = null, subtype = null, ability = null, commanderThemes = null } = filters;
+  let themes = [];
+  if (category === 'commander') {
+    if (typeof commanderThemes !== 'string' || commanderThemes.length > 1000) return { error: 'Invalid commander themes.' };
+    themes = commanderThemes.split(',').map(commanderThemeQuery);
+    if (!themes.length || themes.length > 24 || themes.some((theme) => !theme)) return { error: 'Invalid commander themes.' };
+  } else if (commanderThemes !== null) {
+    return { error: 'Commander themes require a commander search.' };
+  }
+  if ((subtype !== null && (typeof subtype !== 'string' || !/^[a-z][a-z -]{0,49}$/i.test(subtype)))
+    || (ability !== null && (typeof ability !== 'string' || !ability.trim() || ability.length > 100 || /[\x00-\x1f\x7f"\\]/.test(ability)))
+    || (category === 'custom' && subtype === null && ability === null)) {
+    return { error: 'Enter a subtype (letters, spaces, and hyphens) or ability (up to 100 characters, without quotes or backslashes).' };
+  }
   if (maxPrice !== null && (typeof maxPrice !== 'string' || !/^\d{1,6}(?:\.\d{1,2})?$/.test(maxPrice))) {
     return { error: 'Enter a valid maximum USD price from 0 to 999999.99, with at most two decimal places.' };
   }
@@ -78,9 +114,15 @@ export async function searchDeckRecommendations(category, identity, page, filter
     || (sort !== null && !['edhrec', 'usd'].includes(sort))) {
     return { error: 'Invalid recommendation filter or sort order.' };
   }
+  const subtypeAliases = new Map([['cats', 'cat'], ['dinosaurs', 'dinosaur']]);
+  const searchSubtype = subtype && (subtypeAliases.get(subtype.toLowerCase()) || subtype);
   const query = [
     `game:paper f:commander id<=${identity} ${RECOMMENDATION_QUERIES[category]}`,
+    themes.length && `(${themes.join(' or ')})`,
     cardType && `t:${cardType}`,
+    searchSubtype && `t:"${quoted(searchSubtype)}"`,
+    ability && (/^(blink|flicker)$/i.test(ability.trim()) ? 'otag:flicker'
+      : /^(etb|enters the battlefield)$/i.test(ability.trim()) ? 'is:etb' : `o:"${quoted(ability)}"`),
     minManaValue !== null && `mv>=${minManaValue}`,
     maxManaValue !== null && `mv<=${maxManaValue}`,
     rarity && `r:${rarity}`,

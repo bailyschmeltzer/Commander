@@ -167,6 +167,8 @@
   const deckBuilderRecommendationStatus = document.getElementById('deck-builder-recommendation-status');
   const deckBuilderRecommendationResults = document.getElementById('deck-builder-recommendation-results');
   const deckBuilderRecommendationMore = document.getElementById('deck-builder-recommendation-more');
+  const deckBuilderRecommendationSearch = document.getElementById('deck-builder-recommendation-search');
+  const deckBuilderCommanderSuggestions = document.getElementById('deck-builder-commander-suggestions');
   const deckBuilderSearchInput = document.getElementById('deck-builder-search');
   const deckBuilderSearchResults = document.getElementById('deck-builder-search-results');
   const deckBuilderSearchStatus = document.getElementById('deck-builder-search-status');
@@ -271,6 +273,40 @@
     return [...'wubrg'].filter((color) => colors.has(color)).join('') || 'c';
   }
 
+  function getCommanderRecommendationThemes(commanders) {
+    const themes = new Map();
+    const irregularPlurals = new Map([['elf', 'elves'], ['dwarf', 'dwarves'], ['wolf', 'wolves']]);
+    const add = (key, label) => themes.set(key, label);
+    commanders.forEach((card) => {
+      const oracle = getCardOracleTexts(card).map(withoutReminderText).join('\n');
+      const words = oracle.toLowerCase().match(/[a-z]+/g) || [];
+      const highColorless = /\bcolorless spells? you cast[^.\n]*\bmana value\s+(\d{1,2})\s+or greater\b/i.exec(oracle);
+      if (highColorless && Number(highColorless[1]) >= 1 && Number(highColorless[1]) <= 20) {
+        add(`colorless-${Number(highColorless[1])}`, `colorless spells with mana value ${Number(highColorless[1])} or greater`);
+      }
+      if (/\+1\/\+1 counters?|\bproliferate\b/i.test(oracle)) add('counters', 'counters and proliferate');
+      if (/\bexile\b[\s\S]{0,300}\breturn\b[\s\S]{0,120}\bbattlefield\b/i.test(oracle)) add('blink', 'blink and enters-the-battlefield effects');
+      if (/\btokens?\b/i.test(oracle)) add('tokens', 'tokens');
+      if (/\bgraveyards?\b/i.test(oracle)) add('graveyard', 'graveyard');
+      if (/\bartifacts?\b/i.test(oracle)) add('artifacts', 'artifacts');
+      if (/\benchantments?\b/i.test(oracle)) add('enchantments', 'enchantments');
+      if (/\binstant(?:s)?\s+(?:and|or)\s+sorcer(?:y|ies)\b/i.test(oracle)) add('spells', 'instants and sorceries');
+      if (/\blandfall\b|\bwhenever a land enters\b/i.test(oracle)) add('landfall', 'lands and landfall');
+      [card.typeLine, ...(card.cardFaces || []).map((face) => face.typeLine)].forEach((line) => {
+        const [type, subtypes] = String(line || '').split(/[—–]/, 2);
+        if (!/\bcreature\b/i.test(type) || !subtypes) return;
+        subtypes.trim().split(/\s+/).forEach((subtype) => {
+          if (!/^[a-z]{2,30}$/i.test(subtype)) return;
+          const plural = irregularPlurals.get(subtype.toLowerCase()) || `${subtype}s`;
+          if (words.includes(subtype.toLowerCase()) || words.includes(plural.toLowerCase())) {
+            add(`tribal-${subtype.toLowerCase()}`, `${subtype} creatures`);
+          }
+        });
+      });
+    });
+    return [...themes].map(([key, label]) => ({ key, label }));
+  }
+
   function getDeckRecommendationKey(deck) {
     return JSON.stringify([deck?.id, deckBuilderLoadId, deckBuilderUser?.username,
       deck?.commander?.name, deck?.secondCommander?.name, getDeckRecommendationIdentity(deck)]);
@@ -318,6 +354,8 @@
     deckBuilderHealth.querySelectorAll('[data-recommendation-category]').forEach((button) => {
       button.disabled = !deck?.commander || !deckBuilderUser;
     });
+    if (deckBuilderRecommendationSearch) deckBuilderRecommendationSearch.disabled = !deck?.commander || !deckBuilderUser;
+    if (deckBuilderCommanderSuggestions) deckBuilderCommanderSuggestions.disabled = !deck?.commander || !deckBuilderUser;
     const state = deckBuilderRecommendationState;
     if (!state) {
       deckBuilderRecommendationStatus.textContent = !deck?.commander ? 'Set a commander to search for suggestions.' : 'Choose a category to search Scryfall.';
@@ -328,12 +366,13 @@
     }
     const available = getAvailableDeckRecommendations(deck, state);
     const shown = available.slice(0, state.visible);
+    const themeSummary = state.themes?.length ? ` Estimated themes: ${state.themes.map((theme) => theme.label).join(', ')}.` : '';
     deckBuilderRecommendationStatus.textContent = state.loading ? 'Searching Scryfall...'
-      : state.error || (shown.length ? `Showing ${shown.length} ${state.category} suggestion${shown.length === 1 ? '' : 's'}.`
-        : state.hasMore ? 'No new cards on this page. Show more to search the next page.' : 'No new suggestions found for this category.');
+      : state.error || `${shown.length ? `Showing ${shown.length} ${state.category} suggestion${shown.length === 1 ? '' : 's'}.`
+        : state.hasMore ? 'No new cards on this page. Show more to search the next page.' : 'No new suggestions found for this category.'}${themeSummary}`;
     deckBuilderRecommendationStatus.className = state.error ? 'status-error' : 'status-muted';
     const readOnly = !canCurrentUserEditDeck(deck);
-    const reasons = { lands: 'Nonbasic land', ramp: 'Matches mana or land-ramp text', draw: 'Matches card-draw text', removal: 'Matches targeted destroy or exile text', curve: 'Mana value 2 or less' };
+    const reasons = { lands: 'Nonbasic land', ramp: 'Matches mana or land-ramp text', draw: 'Matches card-draw text', removal: 'Matches targeted destroy or exile text', curve: 'Mana value 2 or less', custom: 'Matches your subtype and ability filters', commander: 'Matches one or more estimated commander themes' };
     deckBuilderRecommendationResults.innerHTML = shown.map((card, index) => renderDeckCardRow(card, {
       isSelected: true, readOnly, recommendationIndex: index, recommendationReason: reasons[state.category],
     })).join('');
@@ -360,6 +399,10 @@
       } else if (['minManaValue', 'maxManaValue'].some((key) => filters[key] && !manaPattern.test(filters[key]))
         || (filters.minManaValue && filters.maxManaValue && Number(filters.minManaValue) > Number(filters.maxManaValue))) {
         error = 'Enter valid mana values from 0 to 999.99; the minimum cannot exceed the maximum.';
+      } else if ((filters.subtype && !/^[a-z][a-z -]{0,49}$/i.test(filters.subtype))
+        || (filters.ability && (filters.ability.length > 100 || /[\x00-\x1f\x7f"\\]/.test(filters.ability)))
+        || (category === 'custom' && !filters.subtype && !filters.ability)) {
+        error = 'Enter a subtype (letters, spaces, and hyphens) or ability (up to 100 characters, without quotes or backslashes).';
       }
       if (error) {
         deckBuilderRecommendationRequestId += 1;
@@ -384,8 +427,14 @@
           commanders.push(verified);
         }
         state.identity = getDeckRecommendationIdentity({ commander: commanders[0], secondCommander: commanders[1] });
+        if (state.category === 'commander') {
+          state.themes = getCommanderRecommendationThemes(commanders);
+          if (!state.themes.length) throw new Error('No supported commander theme was detected. Try searching by subtype or ability instead.');
+          if (state.themes.length > 24) throw new Error('Too many commander themes were detected. Try searching by subtype or ability instead.');
+        }
       }
       const params = new URLSearchParams({ mode: 'recommendations', category: state.category, identity: state.identity, page: String(state.page + 1) });
+      if (state.themes?.length) params.set('commanderThemes', state.themes.map((theme) => theme.key).join(','));
       Object.entries(state.filters).forEach(([key, value]) => params.set(key, value));
       const result = await deckBuilderCardRequest(`/api/deck-cards?${params}`);
       if (requestId !== deckBuilderRecommendationRequestId || state.key !== getDeckRecommendationKey(activeDeckBuilderRecord)) return;
@@ -3725,6 +3774,8 @@
     const button = event.target.closest('[data-recommendation-category]');
     if (button && !button.disabled) void loadDeckBuilderRecommendations(button.dataset.recommendationCategory);
   });
+  deckBuilderRecommendationSearch?.addEventListener('click', () => void loadDeckBuilderRecommendations('custom'));
+  deckBuilderCommanderSuggestions?.addEventListener('click', () => void loadDeckBuilderRecommendations('commander'));
   deckBuilderRecommendationResults?.addEventListener('click', async (event) => {
     const image = event.target.closest('.deck-card-row-image');
     if (image) {

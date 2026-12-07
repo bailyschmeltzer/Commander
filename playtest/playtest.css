@@ -1041,7 +1041,7 @@ button:disabled {
   }
 
   .playtest-stage {
-    min-height: 72vh;
+    min-height: max(720px, 85vh);
   }
 
   :root {
@@ -1051,14 +1051,26 @@ button:disabled {
 
   .playtest-zone-stack-rail {
     right: 8px;
-    top: 8px;
-    grid-template-columns: repeat(2, var(--card-w));
-    grid-template-rows: repeat(3, var(--card-h));
+    top: 156px;
+    bottom: auto;
+    left: 8px;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-rows: 82px;
     gap: 5px;
   }
 
+  .playtest-zone-stack[data-zone="command"] { grid-column: 1; grid-row: 1; }
+  .playtest-zone-stack[data-zone="exile"] { grid-column: 2; grid-row: 1; }
+  .playtest-zone-stack[data-zone="library"] { grid-column: 3; grid-row: 1; }
+  .playtest-zone-stack[data-zone="graveyard"] { grid-column: 4; grid-row: 1; }
+
+  .playtest-command-zone-tax {
+    top: 83px;
+    width: calc((100% - 15px) / 4);
+  }
+
   .playtest-hand-dock {
-    right: calc(var(--card-w) * 2 + 18px);
+    right: 8px;
     bottom: 8px;
     left: 8px;
   }
@@ -1105,10 +1117,6 @@ button:disabled {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .playtest-stage {
-    min-height: 78vh;
-  }
-
   .playtest-life-tracker {
     top: 8px;
     left: 8px;
@@ -1122,5 +1130,11 @@ button:disabled {
   .playtest-turn-tracker {
     top: 100px;
     left: 8px;
+  }
+}
+
+@media (max-width: 370px) {
+  .playtest-mana-tracker > span {
+    display: none;
   }
 }
