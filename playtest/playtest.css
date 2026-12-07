@@ -471,6 +471,15 @@ button:disabled {
   inset: 0;
 }
 
+.playtest-spawn-area {
+  position: absolute;
+  top: 160px;
+  right: calc(var(--card-w) * 3 + 28px);
+  bottom: calc(var(--card-h) * 2 + 80px);
+  left: 12px;
+  pointer-events: none;
+}
+
 .playtest-battlefield-cards {
   position: absolute;
   inset: 0;
@@ -1017,7 +1026,7 @@ button:disabled {
   }
 }
 
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 719px) {
   html,
   body {
     overflow: auto;
@@ -1072,6 +1081,12 @@ button:disabled {
   .playtest-hand-dock {
     right: 8px;
     bottom: 8px;
+    left: 8px;
+  }
+
+  .playtest-spawn-area {
+    top: 250px;
+    right: calc(var(--card-w) + 8px);
     left: 8px;
   }
 
