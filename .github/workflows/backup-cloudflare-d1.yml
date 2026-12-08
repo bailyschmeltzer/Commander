@@ -43,7 +43,8 @@ jobs:
           log="$RUNNER_TEMP/commander-d1-export.log"
           trap 'rm -f "$sql" "$log"' EXIT
           if ! npx --no-install wrangler d1 export GAMES_DB --config wrangler.production.jsonc --remote --skip-confirmation --output "$sql" > "$log" 2>&1; then
-            echo "D1 export failed. Check the account, token permissions, and Cloudflare D1 status; Wrangler output may contain a sensitive download URL." >&2
+            echo "D1 export failed. Sanitized Wrangler output follows; all URLs are redacted:" >&2
+            sed -E 's#https?://[^[:space:]]+#<redacted-url>#g' "$log" >&2
             exit 1
           fi
           test -s "$sql"
