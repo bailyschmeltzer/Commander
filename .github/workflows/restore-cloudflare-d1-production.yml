@@ -1,0 +1,133 @@
+name: Restore Cloudflare D1 backup to production
+
+on:
+  workflow_dispatch:
+    inputs:
+      backup_run_id:
+        description: Successful D1 backup workflow run ID
+        required: true
+        type: string
+      confirm_production_restore:
+        description: Type RESTORE PRODUCTION commander-production bc42d6a1-f258-4d8e-92b7-bfba2f44dd23
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: d1-database-operations
+  cancel-in-progress: false
+
+jobs:
+  restore:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    env:
+      BACKUP_RUN_ID: ${{ inputs.backup_run_id }}
+      CONFIRM_PRODUCTION_RESTORE: ${{ inputs.confirm_production_restore }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Validate confirmation and backup run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          node scripts/validate-d1-production-restore.cjs
+          [[ "$BACKUP_RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BACKUP_RUN_ID" |
+            jq -e --arg branch "$DEFAULT_BRANCH" \
+              '.path == ".github/workflows/backup-cloudflare-d1.yml" and .head_branch == $branch and .conclusion == "success"' > /dev/null
+      - uses: actions/download-artifact@v4
+        with:
+          name: commander-d1-backup
+          path: ${{ runner.temp }}/d1-backup
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.backup_run_id }}
+      - run: npm ci
+      - name: Replace production data from authenticated backup
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_RESTORE_TOKEN }}
+          D1_BACKUP_KEY: ${{ secrets.D1_BACKUP_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          test -n "$CLOUDFLARE_API_TOKEN"
+          umask 077
+          backup="$RUNNER_TEMP/commander-d1-restore.sql"
+          combined="$RUNNER_TEMP/commander-d1-production-restore.sql"
+          schema="$RUNNER_TEMP/commander-d1-production-schema.json"
+          expected="$RUNNER_TEMP/commander-d1-expected-schema.json"
+          actual="$RUNNER_TEMP/commander-d1-actual-schema.json"
+          foreign_keys="$RUNNER_TEMP/commander-d1-foreign-keys.json"
+          bookmark="$RUNNER_TEMP/commander-d1-before-bookmark.json"
+          log="$RUNNER_TEMP/commander-d1-restore.log"
+          validation="$RUNNER_TEMP/commander-d1-validation"
+          trap 'rm -f "$backup" "$combined" "$schema" "$expected" "$actual" "$foreign_keys" "$bookmark" "$log"; rm -rf "$validation"' EXIT
+
+          node scripts/d1-backup-crypto.cjs decrypt "$RUNNER_TEMP/d1-backup/commander-d1.enc" "$backup"
+
+          if ! npx --no-install wrangler d1 execute GAMES_DB --config wrangler.production.jsonc --remote --json \
+            --command "SELECT type, name FROM sqlite_schema WHERE substr(name, 1, 7) != 'sqlite_' AND substr(name, 1, 4) != '_cf_' AND type IN ('table', 'view', 'index', 'trigger') ORDER BY type, name;" > "$schema" 2> "$log"; then
+            echo "Production schema inspection failed. No restore was attempted." >&2
+            exit 1
+          fi
+          node scripts/prepare-d1-production-restore.cjs "$schema" "$backup" "$combined"
+
+          if ! npx --no-install wrangler d1 execute GAMES_DB --config wrangler.production.jsonc --local --persist-to "$validation" --json --file "$combined" > "$log" 2>&1; then
+            echo "Backup preflight failed against an isolated local D1. No production restore was attempted." >&2
+            exit 1
+          fi
+          if ! npx --no-install wrangler d1 execute GAMES_DB --config wrangler.production.jsonc --local --persist-to "$validation" --json \
+            --command "SELECT type, name FROM sqlite_schema WHERE substr(name, 1, 7) != 'sqlite_' AND substr(name, 1, 4) != '_cf_' AND type IN ('table', 'view', 'index', 'trigger') ORDER BY type, name;" > "$expected" 2> "$log"; then
+            echo "Isolated restored schema could not be inspected. No production restore was attempted." >&2
+            exit 1
+          fi
+          if ! npx --no-install wrangler d1 execute GAMES_DB --config wrangler.production.jsonc --local --persist-to "$validation" --json \
+            --command "PRAGMA foreign_key_check;" > "$foreign_keys" 2> "$log"; then
+            echo "Isolated restored database could not be checked. No production restore was attempted." >&2
+            exit 1
+          fi
+          node scripts/verify-d1-production-restore.cjs "$expected" "$expected" "$foreign_keys"
+
+          if ! npx --no-install wrangler d1 time-travel info GAMES_DB --config wrangler.production.jsonc --json > "$bookmark" 2> "$log"; then
+            echo "Could not capture the pre-restore production bookmark. No production restore was attempted." >&2
+            exit 1
+          fi
+          previous_bookmark="$(node -e "const r=require(process.argv[1]); if (!r.bookmark) process.exit(1); process.stdout.write(r.bookmark)" "$bookmark")"
+          {
+            echo "## Production D1 restore"
+            echo
+            echo "Database: \`commander-production\`"
+            echo "Backup workflow run: \`$BACKUP_RUN_ID\`"
+            echo "Pre-restore Time Travel bookmark: \`$previous_bookmark\`"
+            echo
+            echo "To undo after a successful import, dispatch the Time Travel restore workflow with bookmark \`$previous_bookmark\`."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if ! npx --no-install wrangler d1 execute GAMES_DB --config wrangler.production.jsonc --remote --json --file "$combined" > "$log" 2>&1; then
+            echo "Production import failed. Cloudflare's D1 import returns the database to its original state on failure; inspect the saved Time Travel bookmark if needed." >&2
+            exit 1
+          fi
+
+          if ! npx --no-install wrangler d1 execute GAMES_DB --config wrangler.production.jsonc --remote --json \
+            --command "SELECT type, name FROM sqlite_schema WHERE substr(name, 1, 7) != 'sqlite_' AND substr(name, 1, 4) != '_cf_' AND type IN ('table', 'view', 'index', 'trigger') ORDER BY type, name;" > "$actual" 2> "$log" ||
+            ! npx --no-install wrangler d1 execute GAMES_DB --config wrangler.production.jsonc --remote --json \
+              --command "PRAGMA foreign_key_check;" > "$foreign_keys" 2> "$log" ||
+            ! node scripts/verify-d1-production-restore.cjs "$expected" "$actual" "$foreign_keys"; then
+            echo "Production post-restore verification failed; attempting to roll back to the saved Time Travel bookmark." >&2
+            if ! npx --no-install wrangler d1 time-travel restore GAMES_DB --config wrangler.production.jsonc --bookmark "$previous_bookmark" --json > "$log" 2>&1; then
+              echo "Automatic rollback failed. Immediately dispatch the Time Travel restore workflow with the pre-restore bookmark in this run's summary." >&2
+            else
+              echo "Automatic rollback to the pre-restore bookmark completed." >&2
+            fi
+            exit 1
+          fi
+          echo "Production restore completed and schema/foreign-key checks passed."

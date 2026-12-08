@@ -253,8 +253,8 @@ Before enabling it, configure these repository Actions secrets:
   D1 Read first and confirm it with Cloudflare if it fails, rather than
   automatically granting write access.
 - `CLOUDFLARE_D1_RESTORE_TOKEN`: a separate token with Account D1 Edit for
-  inspecting and importing into a restore database. Limit its scope as far as
-  Cloudflare permits. It has write capability; restrict repository access.
+  inspecting, importing into a restore database, and production Time Travel
+  restores. It has write capability; restrict repository access.
 - `D1_BACKUP_KEY`: a randomly generated 32-byte key encoded as standard
   base64 (for example, generate it securely with `openssl rand -base64 32`).
   Save it in an independent password manager or secret vault before entering
@@ -272,7 +272,7 @@ imports have a 5 GiB SQL file limit and statement-size limits. Review
 and perform periodic restore drills. Worker secrets and configuration, and
 browser-local Playtester data, are not included.
 
-#### Restore an independent backup
+#### Restore drills to an isolated database
 
 1. Select a successful default-branch `Backup Cloudflare D1` run and record
    its run ID and timestamp. Confirm that its artifact has not expired and the
@@ -284,16 +284,43 @@ browser-local Playtester data, are not included.
 3. Run `Restore Cloudflare D1 to empty database` on the default branch with the
    backup run ID, the new database UUID, and confirmation `RESTORE <UUID>`.
    It authenticates the backup before writing, rejects configured production
-   D1 IDs, and refuses a target containing user schema. Import failure may
-   leave the target modified; inspect it securely or start with another new
-   database. The workflow never overwrites production.
+   D1 IDs, and refuses a target containing user schema. If a run fails or its
+   result is ambiguous, inspect the target securely before retrying; use a new
+   isolated database if needed. The workflow never overwrites production.
 4. Validate the restored schema, representative records and counts, foreign
-   keys, authentication, and application behavior in isolation. Only after a
-   separately approved recovery plan, stop production writes, account for data
-   newer than the backup, update both production bindings to the verified
-   restored database, and deploy. Rebinding loses access to newer writes unless
-   they are reconciled. Keep the old database and current recovery bookmark
-   until the recovery has been verified.
+   keys, authentication, and application behavior in isolation.
+
+#### Restore an encrypted backup directly to production
+
+Run `Restore Cloudflare D1 backup to production` from the default branch and
+provide a successful backup workflow run ID. Type the exact confirmation
+`RESTORE PRODUCTION commander-production bc42d6a1-f258-4d8e-92b7-bfba2f44dd23`.
+The workflow decrypts and preflights the selected artifact against a temporary
+local D1 database, then
+removes existing application tables and views and imports the selected
+backup in place; both `GAMES_DB` and `AUDIT_DB` point to this same production
+database, so this replaces games, decks, accounts, and audit records. The
+application remains bound to the same database ID; no deployment is required.
+
+This is destructive and loses production changes made after the selected
+backup. The D1 import blocks database requests while it runs. The workflow
+captures a current Time Travel bookmark first, verifies the restored schema
+and foreign keys, and automatically attempts Time Travel rollback if
+post-restore validation fails. The pre-restore bookmark and a manual undo
+instruction are recorded in the workflow run summary. Treat a failed run as
+requiring inspection before retrying.
+
+#### Restore production with Time Travel
+
+Run `Restore Cloudflare D1 production with Time Travel` from the default
+branch to restore by a timestamp or a bookmark. Enter the same exact
+production confirmation shown above. This directly rewinds the production
+database without importing a SQL dump and is appropriate for recovering recent
+accidental or corrupt writes, including schema changes. The workflow records the
+pre-restore bookmark in its run summary so the restore can be undone. Time
+Travel is limited to the account plan's retention window (7 days on Free, 30
+days on Paid); confirm the current plan. A restore overwrites the database and
+cancels in-flight queries.
 
 GitHub artifacts are not independent of GitHub repository availability.
 For wider disaster recovery, retain an encrypted copy and the decryption key

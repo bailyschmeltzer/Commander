@@ -21,7 +21,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: d1-restore
+  group: d1-database-operations
   cancel-in-progress: false
 
 jobs:
