@@ -234,13 +234,107 @@ agree on a backup and rollback plan.
 
 ### D1 recovery
 
-The selected recovery method is Cloudflare D1 Time Travel. It is automatic and
-costs no extra charge for database history or restoration. The Workers Free
-plan retains up to seven days; the account's plan must be confirmed. This is
-not an independent backup if the database or account is unavailable or
-deleted, and it does not protect changes older than the retention window.
-Worker secrets and configuration are not stored in D1 and need separate
-protection.
+#### Independent backups
+
+The `Backup Cloudflare D1` GitHub Actions workflow exports the production
+`GAMES_DB` binding daily at 06:17 UTC and can also be started manually on the
+default branch. It checks that `GAMES_DB` and `AUDIT_DB` still point to the
+same database. It encrypts the SQL export with AES-256-GCM and uploads only the
+encrypted `commander-d1-backup` artifact, with a requested 30-day retention.
+Workflow-run deletion, repository settings, or shorter retention policies can
+remove it sooner. Check the Actions runs and expiration dates, and monitor
+failures; a configured workflow is not evidence that a backup succeeded.
+
+Before enabling it, configure these repository Actions secrets:
+
+- `CLOUDFLARE_ACCOUNT_ID`: the production Cloudflare account ID.
+- `CLOUDFLARE_D1_BACKUP_TOKEN`: a token scoped to that account for D1 export.
+  Cloudflare's export API does not specify the minimum permission; try Account
+  D1 Read first and confirm it with Cloudflare if it fails, rather than
+  automatically granting write access.
+- `CLOUDFLARE_D1_RESTORE_TOKEN`: a separate token with Account D1 Edit for
+  inspecting, importing into a restore database, and production Time Travel
+  restores. It has write capability; restrict repository access.
+- `D1_BACKUP_KEY`: a randomly generated 32-byte key encoded as standard
+  base64 (for example, generate it securely with `openssl rand -base64 32`).
+  Save it in an independent password manager or secret vault before entering
+  it as a GitHub secret; do not paste it into chat or commit it. Without the
+  key the backups are unrecoverable. Keep old keys for the lifetime of their
+  backups after rotation; the workflow can decrypt only with the current
+  secret.
+
+The SQL export contains sensitive data including account credential hashes and
+audit records. Do not expose exports, signed download URLs, encryption keys,
+or restore logs. Exports temporarily block database requests. D1 export does
+not support virtual tables, large integer values may lose precision, and D1
+imports have a 5 GiB SQL file limit and statement-size limits. Review
+[Cloudflare's import/export limitations](https://developers.cloudflare.com/d1/best-practices/import-export-data/)
+and perform periodic restore drills. Worker secrets and configuration, and
+browser-local Playtester data, are not included.
+
+#### Restore drills to an isolated database
+
+1. Select a successful default-branch `Backup Cloudflare D1` run and record
+   its run ID and timestamp. Confirm that its artifact has not expired and the
+   corresponding encryption key is available. The restore workflow accepts
+   only artifacts from successful runs of that workflow on the default branch.
+2. Create a new, empty D1 database in the same account, unbound to any active
+   application. Record its UUID. Do not point other writers at it during the
+   drill or import; the empty check is not a lock.
+3. Run `Restore Cloudflare D1 to empty database` on the default branch with the
+   backup run ID, the new database UUID, and confirmation `RESTORE <UUID>`.
+   It authenticates the backup before writing, rejects configured production
+   D1 IDs, and refuses a target containing user schema. If a run fails or its
+   result is ambiguous, inspect the target securely before retrying; use a new
+   isolated database if needed. The workflow never overwrites production.
+4. Validate the restored schema, representative records and counts, foreign
+   keys, authentication, and application behavior in isolation.
+
+#### Restore an encrypted backup directly to production
+
+Run `Restore Cloudflare D1 backup to production` from the default branch and
+provide a successful backup workflow run ID. Type the exact confirmation
+`RESTORE PRODUCTION commander-production bc42d6a1-f258-4d8e-92b7-bfba2f44dd23`.
+The workflow decrypts and preflights the selected artifact against a temporary
+local D1 database, then
+removes existing application tables and views and imports the selected
+backup in place; both `GAMES_DB` and `AUDIT_DB` point to this same production
+database, so this replaces games, decks, accounts, and audit records. The
+application remains bound to the same database ID; no deployment is required.
+
+This is destructive and loses production changes made after the selected
+backup. The D1 import blocks database requests while it runs. The workflow
+captures a current Time Travel bookmark first, verifies the restored schema
+and foreign keys, and automatically attempts Time Travel rollback if
+post-restore validation fails. The pre-restore bookmark and a manual undo
+instruction are recorded in the workflow run summary. Treat a failed run as
+requiring inspection before retrying.
+
+#### Restore production with Time Travel
+
+Run `Restore Cloudflare D1 production with Time Travel` from the default
+branch to restore by a timestamp or a bookmark. Enter the same exact
+production confirmation shown above. This directly rewinds the production
+database without importing a SQL dump and is appropriate for recovering recent
+accidental or corrupt writes, including schema changes. The workflow records the
+pre-restore bookmark in its run summary so the restore can be undone. Time
+Travel is limited to the account plan's retention window (7 days on Free, 30
+days on Paid); confirm the current plan. A restore overwrites the database and
+cancels in-flight queries.
+
+GitHub artifacts are not independent of GitHub repository availability.
+For wider disaster recovery, retain an encrypted copy and the decryption key
+separately. A backup from an older key can be decrypted locally with
+`scripts/d1-backup-crypto.cjs decrypt <artifact-file> <sql-file>` after setting
+`D1_BACKUP_KEY` securely in the environment. Protect and remove the plaintext
+SQL after use; never run it directly against a populated database.
+
+#### D1 Time Travel
+
+Cloudflare D1 Time Travel is automatic and costs no extra charge for database
+history or restoration. The Workers Free plan retains up to seven days and
+Paid up to 30 days; confirm the account's plan. It is not an independent
+backup if the database or account is unavailable or deleted.
 
 Check the current recovery bookmark without changing data:
 

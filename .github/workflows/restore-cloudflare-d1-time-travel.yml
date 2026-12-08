@@ -1,0 +1,82 @@
+name: Restore Cloudflare D1 production with Time Travel
+
+on:
+  workflow_dispatch:
+    inputs:
+      restore_point_type:
+        description: Restore by an RFC3339/Unix timestamp or a Time Travel bookmark
+        required: true
+        type: choice
+        options:
+          - timestamp
+          - bookmark
+      restore_timestamp:
+        description: Unix seconds or RFC3339 timestamp with timezone (used for timestamp type)
+        required: false
+        type: string
+      restore_bookmark:
+        description: Cloudflare D1 Time Travel bookmark (used for bookmark type)
+        required: false
+        type: string
+      confirm_production_restore:
+        description: Type RESTORE PRODUCTION commander-production bc42d6a1-f258-4d8e-92b7-bfba2f44dd23
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: d1-database-operations
+  cancel-in-progress: false
+
+jobs:
+  restore:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    env:
+      RESTORE_POINT_TYPE: ${{ inputs.restore_point_type }}
+      RESTORE_TIMESTAMP: ${{ inputs.restore_timestamp }}
+      RESTORE_BOOKMARK: ${{ inputs.restore_bookmark }}
+      CONFIRM_PRODUCTION_RESTORE: ${{ inputs.confirm_production_restore }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Validate production confirmation and restore point
+        run: node scripts/validate-d1-time-travel-restore.cjs
+      - name: Restore and retain the undo bookmark
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_RESTORE_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          test -n "$CLOUDFLARE_API_TOKEN"
+          result="$RUNNER_TEMP/commander-d1-time-travel-result.json"
+          log="$RUNNER_TEMP/commander-d1-time-travel.log"
+          trap 'rm -f "$result" "$log"' EXIT
+          if ! npx --no-install wrangler d1 time-travel info GAMES_DB --config wrangler.production.jsonc --json > "$result" 2> "$log"; then
+            echo "Could not capture the current production bookmark. No restore was attempted." >&2
+            exit 1
+          fi
+          previous_bookmark="$(node -e "const r=require(process.argv[1]); if (!r.bookmark) process.exit(1); process.stdout.write(r.bookmark)" "$result")"
+          echo "## Production D1 Time Travel restore" >> "$GITHUB_STEP_SUMMARY"
+          echo "Database: \`commander-production\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Pre-restore bookmark (undo point): \`$previous_bookmark\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "To undo, dispatch this workflow with bookmark \`$previous_bookmark\`." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$RESTORE_POINT_TYPE" = "bookmark" ]; then
+            if ! npx --no-install wrangler d1 time-travel restore GAMES_DB --config wrangler.production.jsonc --bookmark "$RESTORE_BOOKMARK" --json > "$result" 2> "$log"; then
+              echo "Time Travel restore failed. No completion was reported; verify the database state and bookmark before retrying." >&2
+              exit 1
+            fi
+          else
+            if ! npx --no-install wrangler d1 time-travel restore GAMES_DB --config wrangler.production.jsonc --timestamp "$RESTORE_TIMESTAMP" --json > "$result" 2> "$log"; then
+              echo "Time Travel restore failed. No completion was reported; verify the database state and timestamp before retrying." >&2
+              exit 1
+            fi
+          fi
+          echo "Time Travel restore completed. Verify application behavior; the pre-restore bookmark is recorded in this run's summary."

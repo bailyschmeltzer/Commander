@@ -10,7 +10,7 @@
     "drafts:seed": "node scripts/seed-drafts.cjs",
     "preauth:dev": "npm run auth:build && npm run auth:db",
     "auth:dev": "wrangler dev --config wrangler.auth.jsonc --env-file .dev.vars.auth",
-    "test": "node --test app-offline.test.cjs auth.test.cjs audit.test.cjs admin-logs.test.cjs games.test.cjs worker-live-sync.test.cjs"
+    "test": "node --test app-offline.test.cjs auth.test.cjs audit.test.cjs admin-logs.test.cjs games.test.cjs worker-live-sync.test.cjs d1-backup.test.cjs"
   },
   "devDependencies": {
     "wrangler": "4.125.0"
