@@ -87,6 +87,17 @@
   const libraryLookButton = document.getElementById('playtest-library-look');
   const libraryScryButton = document.getElementById('playtest-library-scry');
   const librarySurveilButton = document.getElementById('playtest-library-surveil');
+  const abilityValueInput = document.getElementById('playtest-ability-value');
+  const discoverButton = document.getElementById('playtest-discover');
+  const cascadeButton = document.getElementById('playtest-cascade');
+  const abilityDialog = document.getElementById('playtest-library-ability-dialog');
+  const abilityTitle = document.getElementById('playtest-library-ability-title');
+  const abilityDescription = document.getElementById('playtest-library-ability-description');
+  const abilityRevealed = document.getElementById('playtest-library-ability-revealed');
+  const abilityHint = document.getElementById('playtest-library-ability-hint');
+  const abilityCast = document.getElementById('playtest-library-ability-cast');
+  const abilityHand = document.getElementById('playtest-library-ability-hand');
+  const abilityBottom = document.getElementById('playtest-library-ability-bottom');
   const inspectedZoneLabelEl = document.getElementById('playtest-inspected-zone-label');
   const debugOutputEl = document.getElementById('playtest-debug-output');
   const actionLogEl = document.getElementById('playtest-action-log');
@@ -138,6 +149,7 @@
   let serverDecks = [];
   let catalogRequestId = 0;
   let deckLoadRequestId = 0;
+  let libraryAbilityInFlight = false;
 
   function makeId() {
     return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
@@ -758,6 +770,148 @@
     setStatus(`${mode} the top ${amount} card${amount === 1 ? '' : 's'} of your library.${placementHint}`);
   }
 
+  async function lookupLibraryAbilityCards(cards) {
+    const names = [...new Set(cards.map((card) => card.name))];
+    const found = new Map();
+    for (let offset = 0; offset < names.length; offset += 500) {
+      const response = await fetch('/api/deck-cards', {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ names: names.slice(offset, offset + 500) }),
+      });
+      const payload = await response.json();
+      if (!response.ok || !Array.isArray(payload?.cards)) {
+        throw new Error(payload?.error || 'Card data could not be loaded.');
+      }
+      for (const card of payload.cards) {
+        for (const name of [card.name, ...(Array.isArray(card.cardFaces) ? card.cardFaces.map((face) => face.name) : [])]) {
+          const key = String(name || '').trim().toLowerCase();
+          if (key) found.set(key, card);
+        }
+      }
+    }
+    return found;
+  }
+
+  function planLibraryAbility(cards, cardData, mode, value) {
+    const revealed = [];
+    for (let index = cards.length - 1; index >= 0; index -= 1) {
+      const card = cards[index];
+      const data = cardData.get(card.name.trim().toLowerCase());
+      const typeLine = String(data?.cardFaces?.[0]?.typeLine || data?.typeLine || '').split(' // ')[0].trim();
+      if (!typeLine || typeof data?.manaValue !== 'number' || !Number.isFinite(data.manaValue) || data.manaValue < 0) {
+        throw new Error(`Card data is missing for ${card.name}; the library was not changed.`);
+      }
+      revealed.push({ card, manaValue: data.manaValue, typeLine });
+      if (!/\bland\b/i.test(typeLine) && (mode === 'Discover' ? data.manaValue <= value : data.manaValue < value)) {
+        return { revealed, hit: card };
+      }
+    }
+    return { revealed, hit: null };
+  }
+
+  function chooseLibraryAbilityResult(mode, value, plan) {
+    abilityTitle.textContent = `${mode} ${value}`;
+    abilityDescription.textContent = plan.hit
+      ? `Found ${plan.hit.name}. Choose what to do with it.`
+      : 'No qualifying nonland card was found.';
+    abilityRevealed.replaceChildren();
+    for (const entry of plan.revealed) {
+      const item = document.createElement('li');
+      item.textContent = `${entry.card.name} — ${entry.typeLine}, mana value ${entry.manaValue}`;
+      abilityRevealed.appendChild(item);
+    }
+    abilityHint.textContent = plan.hit
+      ? 'Casting is manual: the card stays in exile. Verify that the spell or face you cast meets the ability’s mana-value restriction. All other revealed cards go to the bottom in random order.'
+      : 'All revealed cards go to the bottom in random order.';
+    abilityCast.hidden = !plan.hit;
+    abilityHand.hidden = !plan.hit || mode !== 'Discover';
+    abilityBottom.hidden = Boolean(plan.hit) && mode === 'Discover';
+    abilityBottom.textContent = plan.hit ? 'Decline cast' : 'Finish';
+    abilityDialog.returnValue = '';
+    return new Promise((resolve) => {
+      abilityDialog.addEventListener('close', () => resolve(abilityDialog.returnValue), { once: true });
+      abilityDialog.showModal();
+    });
+  }
+
+  async function resolveLibraryAbility(mode) {
+    if (libraryAbilityInFlight) return;
+    const rawValue = String(abilityValueInput.value).trim();
+    const value = Number(rawValue);
+    if (!/^\d+$/.test(rawValue) || !Number.isSafeInteger(value)) {
+      setStatus('Enter a non-negative whole number for Discover or Cascade.');
+      return;
+    }
+    if (!state.zones.library.length) {
+      setStatus('Library is empty.');
+      return;
+    }
+    const cards = [...state.zones.library];
+    const libraryUnchanged = () => cards.length === state.zones.library.length
+      && cards.every((card, index) => state.zones.library[index] === card);
+    libraryAbilityInFlight = true;
+    discoverButton.disabled = true;
+    cascadeButton.disabled = true;
+    setStatus(`Loading card data for ${mode}...`);
+    let commitStarted = false;
+    try {
+      const cardData = await lookupLibraryAbilityCards(cards);
+      if (!libraryUnchanged()) {
+        setStatus(`Library changed while preparing ${mode}. Try again.`);
+        return;
+      }
+      const plan = planLibraryAbility(cards, cardData, mode, value);
+      setStatus(`Review the revealed cards for ${mode}.`);
+      const choice = await chooseLibraryAbilityResult(mode, value, plan);
+      if (!choice || choice === 'cancel') {
+        setStatus(`${mode} cancelled; the library was not changed.`);
+        return;
+      }
+      if (!libraryUnchanged()) {
+        setStatus(`Library changed while resolving ${mode}. Try again.`);
+        return;
+      }
+      if ((!plan.hit && choice !== 'bottom')
+        || (plan.hit && !['cast', mode === 'Discover' ? 'hand' : 'bottom'].includes(choice))) {
+        setStatus(`Invalid ${mode} choice; the library was not changed.`);
+        return;
+      }
+      commitStarted = true;
+      commitMutation(() => {
+        const revealed = state.zones.library.splice(-plan.revealed.length).reverse();
+        const chosen = plan.hit && choice !== 'bottom' ? revealed.pop() : null;
+        const returned = shuffleArray(revealed, '');
+        state.zones.library.unshift(...returned);
+        if (chosen) {
+          chosen.zone = choice === 'hand' ? 'hand' : 'exile';
+          chosen.faceDown = false;
+          state.zones[chosen.zone].push(chosen);
+          state.selectedCardId = chosen.instanceId;
+          state.inspectedZone = chosen.zone;
+          state.inspectedZoneOpen = true;
+          state.inspectedZoneSearch = '';
+        }
+        state.libraryPreviewCount = 0;
+        state.libraryPreviewMode = '';
+        state.libraryPreviewIds = [];
+      }, plan.hit
+        ? `${mode} ${value}: ${plan.hit.name} ${choice === 'cast' ? 'is in exile for manual casting' : choice === 'hand' ? 'was put into hand' : 'was put on the bottom'}. Other revealed cards returned in random order.`
+        : `${mode} ${value}: no qualifying card; revealed cards returned in random order.`, mode);
+    } catch (error) {
+      console.error(`Unable to resolve ${mode}:`, error);
+      if (commitStarted) {
+        setStatus(`${mode} could not be completed or saved. Check the current session before retrying.`);
+      } else {
+        setStatus(`${error instanceof TypeError ? 'Unable to reach the card service.' : error.message} ${mode} did not change the library.`);
+      }
+    } finally {
+      libraryAbilityInFlight = false;
+      discoverButton.disabled = false;
+      cascadeButton.disabled = false;
+    }
+  }
+
   function initializeOpeningHand(size) {
     if (!state.deckId) {
       setStatus('Load a deck first.');
@@ -1309,6 +1463,11 @@
       }).join(', ')})`;
       tokenFace.textContent = card.name;
       cardEl.appendChild(tokenFace);
+    } else if (!displayImage) {
+      const placeholder = document.createElement('div');
+      placeholder.className = 'playtest-card-placeholder';
+      placeholder.textContent = displayName;
+      cardEl.appendChild(placeholder);
     } else {
       const image = document.createElement('img');
       image.src = cardImageUrl(displayImage);
@@ -1686,7 +1845,7 @@
 
   function closeImageModal() {
     imageModal.hidden = true;
-    imageModalImage.src = '';
+    imageModalImage.removeAttribute('src');
     imageModalImage.alt = 'Card preview';
   }
 
@@ -2208,6 +2367,8 @@
     libraryLookButton?.addEventListener('click', () => previewLibrary('Looking at'));
     libraryScryButton?.addEventListener('click', () => previewLibrary('Scrying'));
     librarySurveilButton?.addEventListener('click', () => previewLibrary('Surveilling'));
+    discoverButton.addEventListener('click', () => { void resolveLibraryAbility('Discover'); });
+    cascadeButton.addEventListener('click', () => { void resolveLibraryAbility('Cascade'); });
 
     battlefieldDrop.addEventListener('click', handleBattlefieldClick);
 

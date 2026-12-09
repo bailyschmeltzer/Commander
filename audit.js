@@ -306,9 +306,76 @@
           : validity ? 'field-format' : 'required-field';
     queue('failed', 'validation', '', { reason, field });
   }, true);
-  window.addEventListener('error', () => queue('failed', 'client-error'), true);
+  const errorTypes = new Set([
+    'Error', 'TypeError', 'ReferenceError', 'SyntaxError', 'RangeError',
+    'SecurityError', 'QuotaExceededError', 'NotSupportedError', 'AbortError', 'InvalidStateError',
+  ]);
+  const errorScripts = {
+    '/playtest/playtest.js': 'playtest', '/audit.js': 'audit',
+    '/auth.js': 'auth', '/card-images.js': 'card-images',
+  };
+
+  function knownScript(source) {
+    try {
+      const url = new URL(source, location.href);
+      return url.origin === location.origin && Object.hasOwn(errorScripts, url.pathname)
+        ? errorScripts[url.pathname] : '';
+    } catch (error) {
+      return '';
+    }
+  }
+
+  function exceptionDetails(error, filename, line) {
+    const metadata = {};
+    if (errorTypes.has(error?.name)) metadata.errorType = error.name;
+    let script = knownScript(filename);
+    let sourceLine = line;
+    if (!script && typeof error?.stack === 'string') {
+      for (const match of error.stack.matchAll(/(https?:\/\/[^\s)]+):(\d+):\d+/g)) {
+        script = knownScript(match[1]);
+        if (script) {
+          sourceLine = Number(match[2]);
+          break;
+        }
+      }
+    }
+    if (script) {
+      metadata.script = script;
+      if (Number.isSafeInteger(sourceLine) && sourceLine > 0 && sourceLine <= 10000000) metadata.line = sourceLine;
+    }
+    return metadata;
+  }
+
+  function resourceTarget(source) {
+    if (!source) return 'unknown';
+    try {
+      const url = new URL(source, location.href);
+      if (url.origin !== location.origin) return 'external';
+      return url.pathname === '/api/commander-image' ? 'card-image' : 'local';
+    } catch (error) {
+      return 'unknown';
+    }
+  }
+
+  window.addEventListener('error', (event) => {
+    const tag = event.target?.tagName;
+    if (tag) {
+      const reason = { IMG: 'image-load', SCRIPT: 'script-load', LINK: 'style-load' }[tag] || 'resource-load';
+      const source = event.target.currentSrc || event.target.src || event.target.href || '';
+      const script = tag === 'SCRIPT' ? knownScript(source) : '';
+      queue('failed', 'client-error', '', {
+        reason, target: resourceTarget(source), ...(script ? { script } : {}),
+      });
+      return;
+    }
+    queue('failed', 'client-error', '', {
+      reason: 'script-error', ...exceptionDetails(event.error, event.filename, event.lineno),
+    });
+  }, true);
   window.addEventListener('unhandledrejection', (event) => {
-    if (!event.reason || typeof event.reason !== 'object' || !failedPromises.has(event.reason)) queue('failed', 'client-error');
+    if (!event.reason || typeof event.reason !== 'object' || !failedPromises.has(event.reason)) {
+      queue('failed', 'client-error', '', { reason: 'promise-rejection', ...exceptionDetails(event.reason) });
+    }
   });
   const observer = new MutationObserver((mutations) => {
     const errors = new Set();

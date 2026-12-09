@@ -167,10 +167,10 @@ test('a deck used in history cannot be deleted', async () => {
 });
 
 test('deck card lookup maps legality, tokens, faces, and bulk results', async () => {
-  const { fetchDeckCard, fetchDeckCollection, searchDeckTokens } = await import('./deck-cards-service.mjs');
+  const { fetchDeckCard, fetchDeckCollection, mapDeckCard, searchDeckTokens } = await import('./deck-cards-service.mjs');
   const raw = {
     object: 'card', id: 'print-id', oracle_id: 'oracle-id', name: 'Test', color_identity: [],
-    type_line: 'Legendary Creature', legalities: { commander: 'legal' }, game_changer: true,
+    type_line: 'Legendary Creature', cmc: 3, legalities: { commander: 'legal' }, game_changer: true,
     card_faces: [{ name: 'Front', type_line: 'Creature' }],
   };
   const urls = [];
@@ -184,6 +184,8 @@ test('deck card lookup maps legality, tokens, faces, and bulk results', async ()
   assert.equal(card.oracleId, 'oracle-id');
   assert.equal(card.isCommanderLegal, true);
   assert.equal(card.isGameChanger, true);
+  assert.equal(card.manaValue, 3);
+  assert.equal(mapDeckCard({ ...raw, cmc: null }).manaValue, null);
   assert.equal(card.cardFaces[0].name, 'Front');
   assert.equal((await fetchDeckCard('Test Token', { token: true }, mock)).card.isToken, true);
   assert.deepEqual((await searchDeckTokens('Test', mock)).names, ['Test Token']);

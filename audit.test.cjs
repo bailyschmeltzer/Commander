@@ -251,7 +251,8 @@ test('browser queues changes and retries delivery without losing event ids', asy
     addEventListener: (name, handler) => { listeners[name] = handler; },
   };
   const context = vm.createContext({
-    window, document, localStorage, crypto: window.crypto, location: { pathname: '/index.html' },
+    window, document, localStorage, crypto: window.crypto,
+    location: { pathname: '/index.html', href: 'https://example.test/index.html', origin: 'https://example.test' },
     MutationObserver: class { observe() {} },
     Element: class {},
     console: { error() {} },
@@ -316,6 +317,33 @@ test('browser queues changes and retries delivery without losing event ids', asy
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(sent[6].metadata, { reason: 'field-format', field: '' });
   assert.equal(JSON.stringify(sent).includes('private value'), false);
+
+  listeners.error({ target: { tagName: 'IMG', src: 'https://example.test/api/commander-image?url=private-value' } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent[7].metadata, { reason: 'image-load', target: 'card-image' });
+  listeners.error({
+    target: window, error: { name: 'TypeError', message: 'private-value' },
+    filename: 'https://example.test/playtest/playtest.js?private-value', lineno: 123,
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent[8].metadata, { reason: 'script-error', errorType: 'TypeError', script: 'playtest', line: 123 });
+  listeners.unhandledrejection({ reason: {
+    name: 'QuotaExceededError', message: 'private-value',
+    stack: 'QuotaExceededError: private-value\n    at save (https://example.test/playtest/playtest.js?v=1:456:7)',
+  } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent[9].metadata, { reason: 'promise-rejection', errorType: 'QuotaExceededError', script: 'playtest', line: 456 });
+  listeners.error({ target: window, error: { name: 'private-value' }, filename: 'https://other.test/playtest/playtest.js', lineno: 8 });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent[10].metadata, { reason: 'script-error' });
+  assert.equal(JSON.stringify(sent).includes('private-value'), false);
+
+  const { validateClientEvents } = await import('./audit-service.mjs');
+  const acceptedFailures = validateClientEvents(sent.slice(7, 11), { username: 'alex' });
+  assert.equal(acceptedFailures.length, 4);
+  assert.deepEqual(acceptedFailures[1].metadata, sent[8].metadata);
+  assert.equal(validateClientEvents([{ ...sent[8], metadata: { ...sent[8].metadata, script: 'private-value' } }], { username: 'alex' }), null);
+  assert.equal(validateClientEvents([{ ...sent[8], metadata: { ...sent[8].metadata, line: -1 } }], { username: 'alex' }), null);
 });
 
 test('live game validation records specific safe reasons through the audit pipeline', async () => {

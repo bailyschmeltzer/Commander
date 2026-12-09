@@ -12,6 +12,26 @@ test('older failed requests receive understandable explanations', () => {
   vm.runInContext(definition[0], context);
   assert.match(context.failureExplanation({ action: 'request', source: 'Server: admin-logs', detail: 'Request failed (HTTP 403)' }), /administrator session/);
   assert.match(context.failureExplanation({ action: 'request', source: 'Server: other', detail: 'Request failed (HTTP 404)' }), /not found/);
+  assert.match(context.failureExplanation({ metadata: { reason: 'image-load' } }), /image failed to load/i);
+  assert.match(context.failureExplanation({ metadata: { reason: 'promise-rejection' } }), /asynchronous operation/i);
+});
+
+test('browser error details show the safe error type and source location', () => {
+  const explanation = source.match(/^  function failureExplanation\(entry\) \{[\s\S]*?^  \}/m);
+  const details = source.match(/^  function renderDetails\(entry\) \{[\s\S]*?^  \}/m);
+  assert.ok(explanation && details);
+  const context = vm.createContext({
+    document: { createElement: () => ({ children: [], appendChild(child) { this.children.push(child); } }) },
+  });
+  vm.runInContext(`${explanation[0]}\n${details[0]}`, context);
+  const result = context.renderDetails({
+    result: 'failed',
+    metadata: { reason: 'script-error', errorType: 'TypeError', script: 'playtest', line: 123 },
+  });
+  assert.deepEqual(result.children.map((child) => child.textContent), [
+    'Show details', 'A JavaScript error interrupted an action.',
+    'Error type: TypeError', 'Script: playtest/playtest.js, line 123',
+  ]);
 });
 
 test('CSV export includes detailed metadata and protects spreadsheet cells', async () => {

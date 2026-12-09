@@ -11,6 +11,7 @@ export function mapDeckCard(card) {
     ...mapCommanderCard(card),
     id: text(card.id),
     oracleId: text(card.oracle_id),
+    manaValue: typeof card.cmc === 'number' && Number.isFinite(card.cmc) && card.cmc >= 0 ? card.cmc : null,
     isBanned: card.legalities?.commander === 'banned',
     isCommanderLegal: card.legalities?.commander === 'legal',
     isGameChanger: Boolean(card.game_changer),
