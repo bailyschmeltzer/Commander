@@ -38,7 +38,15 @@ const FIELD_NAMES = new Set([
   'Life totals', 'Turn', 'Notes', 'Deck URL', 'Main deck card', 'Maybeboard card', 'Token card',
 ]);
 const FAILURE_REASONS = {
-  validation: ['required-field', 'game-players', 'commander-validation', 'game-validation', 'live-validation', 'draft-validation', 'record-validation'],
+  validation: [
+    'required-field', 'field-required', 'field-range', 'field-step', 'field-format',
+    'game-players', 'commander-validation', 'game-validation', 'live-validation',
+    'live-player-count', 'live-duplicate-player', 'live-starting-life',
+    'live-swap-players', 'live-rematch-players', 'live-restore-players',
+    'draft-validation', 'draft-player', 'draft-set', 'draft-record', 'draft-placement',
+    'record-validation', 'card-token-section', 'card-duplicate', 'card-commander-legality',
+    'card-commander-pairing',
+  ],
   network: ['connection', 'http', 'audit-unavailable'],
   'app-error': ['read-only', 'app-reported'],
 };
@@ -60,7 +68,7 @@ function validateMetadata(metadata, result, action) {
     if (!allowedReasons.includes(metadata.reason)) return null;
     if (metadata.target !== undefined && !FAILURE_TARGETS.has(metadata.target)) return null;
     if (metadata.status !== undefined && (!Number.isInteger(metadata.status) || metadata.status < 400 || metadata.status > 599)) return null;
-    if (metadata.field !== undefined && !['', 'player', 'commander', 'date', 'place', 'kills'].includes(metadata.field)) return null;
+    if (metadata.field !== undefined && !['', 'player', 'commander', 'date', 'place', 'kills', 'starting life', 'set', 'placement', 'wins', 'losses', 'ties'].includes(metadata.field)) return null;
     return {
       reason: metadata.reason,
       ...(metadata.target ? { target: metadata.target } : {}),

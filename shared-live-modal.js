@@ -159,8 +159,18 @@ function showLiveModal({
 
 async function promptLiveAlert(message, title = 'Notice', auditReason = '') {
   if (title !== 'Notice' && title !== 'Game saved') {
-    const reason = auditReason || (title === 'Unable to start game' ? 'live-validation'
-      : title === 'Unable to add custom record' ? 'record-validation' : '');
+    const reasons = {
+      'Unable to start game': 'live-validation',
+      'Unable to add custom record': 'record-validation',
+      'Unable to swap life': 'live-swap-players',
+      'Unable to set up rematch': 'live-rematch-players',
+      'Unable to restore game': 'live-restore-players',
+      'Token card': 'card-token-section',
+      'Duplicate card': 'card-duplicate',
+      'Commander legality': 'card-commander-legality',
+      'Incompatible pairing': 'card-commander-pairing',
+    };
+    const reason = auditReason || reasons[title] || '';
     window.CommanderAudit?.failure('validation', reason ? { reason } : undefined);
   }
   await showLiveModal({

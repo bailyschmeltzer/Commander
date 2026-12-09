@@ -365,7 +365,8 @@ events include selected game, deck, draft, record, and live-game fields, with
 before-and-after values for changed fields and card counts (up to 15 changes per
 event; individual displayed values are capped at 120 characters). Notes and deck
 URLs are identified as changed but their contents are not recorded. Failure
-details use fixed explanations and service categories;
+details use fixed explanations and service categories, including specific
+live-game setup, draft, card, and browser form validation reasons where known;
 passwords, request bodies, query strings, and raw errors are not captured.
 Older events cannot recover details that were never logged.
 

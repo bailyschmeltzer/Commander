@@ -1329,19 +1329,19 @@ async function startLiveGame() {
   if (!liveReady || liveBlocked || activeGameState || liveSetupInFlight) return;
   const players = getLiveSetupRows();
   if (players.length < 2 || players.length > LIVE_MAX_PLAYERS) {
-    await promptLiveAlert(`Add between 2 and ${LIVE_MAX_PLAYERS} players to start a live game.`, 'Unable to start game');
+    await promptLiveAlert(`Add between 2 and ${LIVE_MAX_PLAYERS} players to start a live game.`, 'Unable to start game', 'live-player-count');
     return;
   }
 
   const duplicatePlayerName = getDuplicatePlayerName(players);
   if (duplicatePlayerName) {
-    await promptLiveAlert(`Each player can only appear once per match. Duplicate player: ${duplicatePlayerName}.`, 'Unable to start game');
+    await promptLiveAlert(`Each player can only appear once per match. Duplicate player: ${duplicatePlayerName}.`, 'Unable to start game', 'live-duplicate-player');
     return;
   }
 
   const startingLife = Number(liveStartingLifeInput?.value);
   if (!Number.isSafeInteger(startingLife) || startingLife < 1) {
-    await promptLiveAlert('Enter a whole number greater than 0 for starting life.', 'Unable to start game');
+    await promptLiveAlert('Enter a whole number greater than 0 for starting life.', 'Unable to start game', 'live-starting-life');
     return;
   }
 
