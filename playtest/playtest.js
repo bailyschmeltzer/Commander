@@ -822,7 +822,7 @@
       abilityRevealed.appendChild(item);
     }
     abilityHint.textContent = plan.hit
-      ? 'Casting is manual: the card stays in exile. Verify that the spell or face you cast meets the ability’s mana-value restriction. All other revealed cards go to the bottom in random order.'
+      ? 'Play puts the card on the battlefield. Verify the spell or face meets the ability’s mana-value restriction and resolve its effects manually. All other revealed cards go to the bottom in random order.'
       : 'All revealed cards go to the bottom in random order.';
     abilityCast.hidden = !plan.hit;
     abilityHand.hidden = !plan.hit || mode !== 'Discover';
@@ -877,6 +877,7 @@
         setStatus(`Invalid ${mode} choice; the library was not changed.`);
         return;
       }
+      const spawn = choice === 'cast' ? getSpawnCoordinates() : null;
       commitStarted = true;
       commitMutation(() => {
         const revealed = state.zones.library.splice(-plan.revealed.length).reverse();
@@ -884,19 +885,25 @@
         const returned = shuffleArray(revealed, '');
         state.zones.library.unshift(...returned);
         if (chosen) {
-          chosen.zone = choice === 'hand' ? 'hand' : 'exile';
+          chosen.zone = choice === 'hand' ? 'hand' : 'battlefield';
           chosen.faceDown = false;
+          if (spawn) {
+            chosen.x = spawn.x;
+            chosen.y = spawn.y;
+          }
           state.zones[chosen.zone].push(chosen);
           state.selectedCardId = chosen.instanceId;
-          state.inspectedZone = chosen.zone;
-          state.inspectedZoneOpen = true;
-          state.inspectedZoneSearch = '';
+          if (chosen.zone === 'hand') {
+            state.inspectedZone = 'hand';
+            state.inspectedZoneOpen = true;
+            state.inspectedZoneSearch = '';
+          }
         }
         state.libraryPreviewCount = 0;
         state.libraryPreviewMode = '';
         state.libraryPreviewIds = [];
       }, plan.hit
-        ? `${mode} ${value}: ${plan.hit.name} ${choice === 'cast' ? 'is in exile for manual casting' : choice === 'hand' ? 'was put into hand' : 'was put on the bottom'}. Other revealed cards returned in random order.`
+        ? `${mode} ${value}: ${plan.hit.name} ${choice === 'cast' ? 'was put on the battlefield' : choice === 'hand' ? 'was put into hand' : 'was put on the bottom'}. Other revealed cards returned in random order.`
         : `${mode} ${value}: no qualifying card; revealed cards returned in random order.`, mode);
     } catch (error) {
       console.error(`Unable to resolve ${mode}:`, error);
