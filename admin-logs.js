@@ -181,6 +181,12 @@
       http: 'The service returned an unsuccessful response.',
       'read-only': 'This deck cannot be changed while deck editing is unavailable.',
       'app-reported': 'The app reported an error. Its raw message was not stored.',
+      'script-error': 'A JavaScript error interrupted an action.',
+      'promise-rejection': 'An asynchronous operation failed without being handled.',
+      'image-load': 'An image failed to load; this does not necessarily mean the app crashed.',
+      'script-load': 'A script failed to load.',
+      'style-load': 'A stylesheet failed to load.',
+      'resource-load': 'A page resource failed to load.',
     };
     if (metadata.reason && explanations[metadata.reason]) return explanations[metadata.reason];
     if (entry.action === 'authentication' && entry.detail.includes('HTTP 401')) return explanations['login-invalid'];
@@ -208,12 +214,18 @@
         authentication: 'Login service', admin: 'Admin Logs page', audit: 'Audit service',
         playtester: 'Playtester backend', local: 'Local app', 'deck-catalog': 'Deck catalog',
         'card-data': 'Card data service', external: 'External service', unknown: 'Unknown service',
+        'card-image': 'Card image service',
         'deck-editor': 'Deck editor', 'card-search': 'Card search', drafts: 'Drafts',
         'commander-builder': 'Commander builder',
       };
       if (metadata.target) append(`Location: ${targets[metadata.target] || 'Unknown service'}`);
       if (metadata.status) append(`HTTP status: ${metadata.status}`);
       if (metadata.field) append(`Field: ${metadata.field}`);
+      if (metadata.errorType) append(`Error type: ${metadata.errorType}`);
+      const scripts = { playtest: 'playtest/playtest.js', audit: 'audit.js', auth: 'auth.js', 'card-images': 'card-images.js' };
+      if (metadata.script && Object.hasOwn(scripts, metadata.script)) {
+        append(`Script: ${scripts[metadata.script]}${metadata.line ? `, line ${metadata.line}` : ''}`);
+      }
     } else {
       const fields = Object.entries(metadata.fields || {});
       for (const [field, value] of fields) append(`${field}: ${value || '—'}`);

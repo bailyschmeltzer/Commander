@@ -49,11 +49,17 @@ const FAILURE_REASONS = {
   ],
   network: ['connection', 'http', 'audit-unavailable'],
   'app-error': ['read-only', 'app-reported'],
+  'client-error': ['script-error', 'promise-rejection', 'image-load', 'script-load', 'style-load', 'resource-load'],
 };
 const FAILURE_TARGETS = new Set([
   'authentication', 'admin', 'audit', 'playtester', 'local', 'deck-catalog', 'card-data',
-  'external', 'unknown', 'deck-editor', 'card-search', 'drafts', 'commander-builder',
+  'external', 'unknown', 'deck-editor', 'card-search', 'drafts', 'commander-builder', 'card-image',
 ]);
+const ERROR_TYPES = new Set([
+  'Error', 'TypeError', 'ReferenceError', 'SyntaxError', 'RangeError',
+  'SecurityError', 'QuotaExceededError', 'NotSupportedError', 'AbortError', 'InvalidStateError',
+]);
+const ERROR_SCRIPTS = new Set(['playtest', 'audit', 'auth', 'card-images']);
 
 function safeText(value) {
   return typeof value === 'string' && value.length <= 120
@@ -69,11 +75,18 @@ function validateMetadata(metadata, result, action) {
     if (metadata.target !== undefined && !FAILURE_TARGETS.has(metadata.target)) return null;
     if (metadata.status !== undefined && (!Number.isInteger(metadata.status) || metadata.status < 400 || metadata.status > 599)) return null;
     if (metadata.field !== undefined && !['', 'player', 'commander', 'date', 'place', 'kills', 'starting life', 'set', 'placement', 'wins', 'losses', 'ties'].includes(metadata.field)) return null;
+    if (metadata.errorType !== undefined && (action !== 'client-error' || !ERROR_TYPES.has(metadata.errorType))) return null;
+    if (metadata.script !== undefined && (action !== 'client-error' || !ERROR_SCRIPTS.has(metadata.script))) return null;
+    if (metadata.line !== undefined && (action !== 'client-error' || !metadata.script
+      || !Number.isSafeInteger(metadata.line) || metadata.line < 1 || metadata.line > 10000000)) return null;
     return {
       reason: metadata.reason,
       ...(metadata.target ? { target: metadata.target } : {}),
       ...(metadata.status ? { status: metadata.status } : {}),
       ...(metadata.field ? { field: metadata.field } : {}),
+      ...(metadata.errorType ? { errorType: metadata.errorType } : {}),
+      ...(metadata.script ? { script: metadata.script } : {}),
+      ...(metadata.line ? { line: metadata.line } : {}),
     };
   }
   if (!metadata.fields || typeof metadata.fields !== 'object' || Array.isArray(metadata.fields)

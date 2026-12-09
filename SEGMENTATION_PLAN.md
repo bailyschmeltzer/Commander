@@ -367,7 +367,9 @@ event; individual displayed values are capped at 120 characters). Notes and deck
 URLs are identified as changed but their contents are not recorded. Failure
 details use fixed explanations and service categories, including specific
 live-game setup, draft, card, and browser form validation reasons where known;
-passwords, request bodies, query strings, and raw errors are not captured.
+browser errors identify resource failures or exception types and, for selected
+app scripts, a source line when available. Passwords, request bodies, query
+strings, raw errors, and stack traces are not captured.
 Older events cannot recover details that were never logged.
 
 The game tracker caches player and commander options separately from the local
