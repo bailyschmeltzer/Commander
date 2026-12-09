@@ -16,7 +16,7 @@ function harness(cards, data, choice = 'cast') {
   const logs = [];
   const context = vm.createContext({
     state: {
-      zones: { library: cards, hand: [], exile: [] },
+      zones: { library: cards, hand: [], exile: [], battlefield: [] },
       selectedCardId: '', inspectedZone: 'library', inspectedZoneOpen: false,
       inspectedZoneSearch: '', libraryPreviewCount: 1, libraryPreviewMode: 'Scrying', libraryPreviewIds: ['old'],
     },
@@ -28,6 +28,7 @@ function harness(cards, data, choice = 'cast') {
     TypeError,
     fetch: async () => ({ ok: true, json: async () => ({ cards: data }) }),
     shuffleArray: (items) => [...items].reverse(),
+    getSpawnCoordinates: () => ({ x: 123, y: 456 }),
     chooseLibraryAbilityResult: async () => choice,
     commitMutation: (callback, message, action) => { callback(); logs.push({ message, action }); },
   });
@@ -44,6 +45,34 @@ function card(name) {
 function data(name, manaValue, typeLine, cardFaces) {
   return { name, manaValue, typeLine, cardFaces };
 }
+
+test('ability dialog offers hand only for Discover and decline only for Cascade', async () => {
+  const dialog = {
+    addEventListener(name, callback) { this.close = callback; },
+    showModal() {},
+    returnValue: '',
+  };
+  const context = vm.createContext({
+    abilityDialog: dialog, abilityTitle: {}, abilityDescription: {}, abilityHint: {},
+    abilityRevealed: { replaceChildren() {}, appendChild() {} },
+    abilityCast: {}, abilityHand: {}, abilityBottom: {},
+    document: { createElement: () => ({}) },
+  });
+  vm.runInContext(definition('chooseLibraryAbilityResult'), context);
+  const plan = { hit: card('Hit'), revealed: [] };
+  const discover = context.chooseLibraryAbilityResult('Discover', 3, plan);
+  assert.equal(context.abilityHand.hidden, false);
+  assert.equal(context.abilityBottom.hidden, true);
+  dialog.returnValue = 'hand';
+  dialog.close();
+  assert.equal(await discover, 'hand');
+  const cascade = context.chooseLibraryAbilityResult('Cascade', 3, plan);
+  assert.equal(context.abilityHand.hidden, true);
+  assert.equal(context.abilityBottom.hidden, false);
+  dialog.returnValue = 'bottom';
+  dialog.close();
+  assert.equal(await cascade, 'bottom');
+});
 
 test('Discover includes equal mana value, puts the selected card in hand, and keeps unrelated exile', async () => {
   const cards = ['Keep', 'Hit', 'Land', 'Expensive'].map(card);
@@ -67,10 +96,44 @@ test('Cascade skips equal values and uses front face type and card mana value', 
     data('MDFC', 0, 'Land // Creature', [{ name: 'MDFC', typeLine: 'Land' }, { name: 'Back', typeLine: 'Creature' }]),
   ]);
   await context.resolveLibraryAbility('Cascade');
-  assert.deepEqual(context.state.zones.exile.map((c) => c.name), ['Hit']);
+  assert.deepEqual(context.state.zones.battlefield.map((c) => c.name), ['Hit']);
+  assert.equal(context.state.zones.battlefield[0].zone, 'battlefield');
+  assert.equal(context.state.zones.battlefield[0].x, 123);
+  assert.equal(context.state.zones.battlefield[0].y, 456);
   assert.deepEqual(context.state.zones.library.map((c) => c.name), ['Equal', 'MDFC', 'Keep']);
   assert.equal(context.state.selectedCardId, 'Hit');
-  assert.equal(context.state.inspectedZone, 'exile');
+  assert.equal(context.state.zones.hand.length, 0);
+});
+
+test('Discover play moves the found spell to the battlefield and returns the other cards', async () => {
+  const { context, logs } = harness(['Keep', 'Hit', 'Top'].map(card), [
+    data('Keep', 1, 'Creature'), data('Hit', 3, 'Sorcery'), data('Top', 0, 'Land'),
+  ]);
+  context.state.zones.exile.push({ name: 'Already exiled' });
+  await context.resolveLibraryAbility('Discover');
+  assert.deepEqual(context.state.zones.battlefield.map((c) => c.name), ['Hit']);
+  assert.deepEqual(context.state.zones.library.map((c) => c.name), ['Top', 'Keep']);
+  assert.deepEqual(context.state.zones.exile.map((c) => c.name), ['Already exiled']);
+  assert.match(logs[0].message, /put on the battlefield/);
+});
+
+test('declining Cascade stops at the qualifying card and never puts it into hand', async () => {
+  const cards = ['Keep', 'Hit', 'Equal', 'Land'].map(card);
+  const dataSet = [
+    data('Keep', 1, 'Creature'), data('Hit', 2, 'Instant'),
+    data('Equal', 3, 'Creature'), data('Land', 0, 'Land'),
+  ];
+  const declined = harness(cards, dataSet, 'bottom');
+  await declined.context.resolveLibraryAbility('Cascade');
+  assert.deepEqual(declined.context.state.zones.library.map((c) => c.name), ['Hit', 'Equal', 'Land', 'Keep']);
+  assert.equal(declined.context.state.zones.hand.length, 0);
+  assert.equal(declined.context.state.zones.battlefield.length, 0);
+
+  const invalid = harness(['Keep', 'Hit', 'Equal', 'Land'].map(card), dataSet, 'hand');
+  await invalid.context.resolveLibraryAbility('Cascade');
+  assert.match(invalid.status.at(-1), /invalid Cascade choice/i);
+  assert.deepEqual(invalid.context.state.zones.library.map((c) => c.name), ['Keep', 'Hit', 'Equal', 'Land']);
+  assert.equal(invalid.context.state.zones.hand.length, 0);
 });
 
 test('Cascade declining and a no-hit library return all revealed cards, cancel leaves them untouched', async () => {
@@ -132,7 +195,7 @@ test('failed card lookup is reported and unknown cards below a hit do not block 
 
   const below = harness(['Unknown', 'Hit'].map(card), [data('Hit', 0, 'Sorcery')]);
   await below.context.resolveLibraryAbility('Discover');
-  assert.deepEqual(below.context.state.zones.exile.map((c) => c.name), ['Hit']);
+  assert.deepEqual(below.context.state.zones.battlefield.map((c) => c.name), ['Hit']);
   assert.deepEqual(below.context.state.zones.library.map((c) => c.name), ['Unknown']);
 });
 
