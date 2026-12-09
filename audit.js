@@ -292,8 +292,19 @@
     if (invalidForms.has(form)) return;
     invalidForms.add(form);
     window.setTimeout(() => invalidForms.delete(form), 0);
-    const field = ['player', 'commander', 'date', 'place', 'kills'].includes(event.target.name) ? event.target.name : '';
-    queue('failed', 'validation', '', { reason: 'required-field', field });
+    const fieldsById = {
+      'live-game-date': 'date', 'game-date': 'date', 'live-starting-life': 'starting life',
+      'draft-player': 'player', 'draft-set': 'set', 'draft-date': 'date',
+      'draft-placement': 'placement', 'draft-wins': 'wins', 'draft-losses': 'losses', 'draft-ties': 'ties',
+    };
+    const field = ['player', 'commander', 'date', 'place', 'kills'].includes(event.target.name)
+      ? event.target.name : Object.hasOwn(fieldsById, event.target.id) ? fieldsById[event.target.id] : '';
+    const validity = event.target.validity;
+    const reason = validity?.valueMissing ? 'field-required'
+      : validity?.rangeUnderflow || validity?.rangeOverflow ? 'field-range'
+        : validity?.stepMismatch ? 'field-step'
+          : validity ? 'field-format' : 'required-field';
+    queue('failed', 'validation', '', { reason, field });
   }, true);
   window.addEventListener('error', () => queue('failed', 'client-error'), true);
   window.addEventListener('unhandledrejection', (event) => {

@@ -294,16 +294,14 @@
     const setCode = selectedSet?.code || '';
     const setName = selectedSet?.name || '';
 
-    if (
-      !player
-      || !setName
-      || !setCode
-      || !Number.isSafeInteger(wins) || wins < 0
-      || !Number.isSafeInteger(losses) || losses < 0
-      || !Number.isSafeInteger(ties) || ties < 0
-      || !Number.isSafeInteger(placement) || placement < 1
-    ) {
-      window.CommanderAudit?.failure('validation', { reason: 'draft-validation' });
+    const validationReason = !player ? 'draft-player'
+      : !setName || !setCode ? 'draft-set'
+        : !Number.isSafeInteger(wins) || wins < 0
+          || !Number.isSafeInteger(losses) || losses < 0
+          || !Number.isSafeInteger(ties) || ties < 0 ? 'draft-record'
+          : !Number.isSafeInteger(placement) || placement < 1 ? 'draft-placement' : '';
+    if (validationReason) {
+      window.CommanderAudit?.failure('validation', { reason: validationReason });
       setStatus('Check the player, set, record, and placement values.', 'error');
       return;
     }

@@ -223,6 +223,7 @@ test('audit expires old entries, prevents actor misattribution, and reports data
 test('browser queues changes and retries delivery without losing event ids', async () => {
   const values = new Map();
   const listeners = {};
+  const documentListeners = {};
   const sent = [];
   let online = false;
   const localStorage = {
@@ -236,7 +237,7 @@ test('browser queues changes and retries delivery without losing event ids', asy
     documentElement: { appendChild() {} },
     body: { appendChild() {} },
     createElement: () => ({ setAttribute() {}, style: {} }),
-    addEventListener() {},
+    addEventListener(name, handler) { documentListeners[name] = handler; },
   };
   const window = {
     crypto: { randomUUID },
@@ -301,4 +302,118 @@ test('browser queues changes and retries delivery without losing event ids', asy
   assert.deepEqual(JSON.parse(JSON.stringify(sent[2].metadata.changes)), [
     { field: 'Main deck card', item: 'Forest', before: '2', after: '3' },
   ]);
+
+  documentListeners.invalid({ target: { name: 'player', value: 'private value', validity: { valueMissing: true } } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent[3].metadata, { reason: 'field-required', field: 'player' });
+  documentListeners.invalid({ target: { id: 'draft-placement', validity: { rangeUnderflow: true } } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent[4].metadata, { reason: 'field-range', field: 'placement' });
+  documentListeners.invalid({ target: { id: 'live-starting-life', validity: { stepMismatch: true } } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent[5].metadata, { reason: 'field-step', field: 'starting life' });
+  documentListeners.invalid({ target: { id: 'constructor', validity: { typeMismatch: true } } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sent[6].metadata, { reason: 'field-format', field: '' });
+  assert.equal(JSON.stringify(sent).includes('private value'), false);
+});
+
+test('live game validation records specific safe reasons through the audit pipeline', async () => {
+  const liveSource = fs.readFileSync('livegame.js', 'utf8');
+  const modalSource = fs.readFileSync('shared-live-modal.js', 'utf8');
+  const adminSource = fs.readFileSync('admin-logs.js', 'utf8');
+  const extract = (source, pattern) => {
+    const match = source.match(pattern);
+    assert.ok(match);
+    return match[0];
+  };
+  const events = [];
+  const context = vm.createContext({
+    window: { CommanderAudit: { failure: (action, metadata) => events.push({ action, metadata }) } },
+    showLiveModal: async () => {},
+    liveReady: true, liveBlocked: false, activeGameState: null, liveSetupInFlight: false,
+    LIVE_MAX_PLAYERS: 6, liveStartingLifeInput: { value: '40' },
+    getLiveSetupRows: () => context.rows,
+    rows: [{ player: 'Alex' }, { player: ' alex ' }],
+  });
+  vm.runInContext(extract(liveSource, /^function getDuplicatePlayerName\(rows\) \{[\s\S]*?^\}/m), context);
+  vm.runInContext(extract(modalSource, /^async function promptLiveAlert\([\s\S]*?^\}/m), context);
+  vm.runInContext(extract(liveSource, /^async function startLiveGame\(\) \{[\s\S]*?^\}/m), context);
+  await context.startLiveGame();
+  context.rows = [{ player: 'Alex' }];
+  await context.startLiveGame();
+  context.rows = [{ player: 'Alex' }, { player: 'Sam' }];
+  context.liveStartingLifeInput.value = '0';
+  await context.startLiveGame();
+  assert.deepEqual(events.map((event) => event.metadata.reason), ['live-duplicate-player', 'live-player-count', 'live-starting-life']);
+
+  const { validateClientEvents, insertAuditEvents } = await import('./audit-service.mjs');
+  const db = database();
+  const submitted = events.map((event) => ({
+    id: randomUUID(), occurredAt: new Date().toISOString(), result: 'failed',
+    ...event, actor: 'alex', page: '/livegame.html', entityId: '',
+  }));
+  const accepted = validateClientEvents(submitted, { username: 'alex' });
+  assert.ok(accepted);
+  await insertAuditEvents(db, accepted);
+  const stored = JSON.parse(db.sqlite.prepare('SELECT context FROM audit_event_details WHERE event_id = ?').get(submitted[0].id).context);
+  assert.deepEqual(stored, { reason: 'live-duplicate-player' });
+  assert.equal(JSON.stringify(stored).includes('Alex'), false);
+  vm.runInContext(extract(adminSource, /^  function failureExplanation\(entry\) \{[\s\S]*?^  \}/m), context);
+  assert.match(context.failureExplanation({ metadata: stored }), /same player.*more than once/i);
+  assert.equal(validateClientEvents([{ ...submitted[0], metadata: { reason: 'password=private' } }], { username: 'alex' }), null);
+});
+
+test('draft validation records the relevant invalid category', async () => {
+  const source = fs.readFileSync('drafts.js', 'utf8');
+  const definition = source.match(/^  async function handleEntrySubmit\(event\) \{[\s\S]*?^  \}/m);
+  assert.ok(definition);
+  const reasons = [];
+  const context = vm.createContext({
+    draftWinsInput: { value: '0' }, draftLossesInput: { value: '0' }, draftTiesInput: { value: '0' },
+    draftPlacementInput: { value: '1' }, draftPlayerInput: { value: '' }, draftSetInput: { value: 'Example' },
+    officialSets: [{ name: 'Example', code: 'EXM' }],
+    window: { CommanderAudit: { failure: (action, metadata) => reasons.push(metadata.reason) } },
+    setStatus() {},
+  });
+  vm.runInContext(definition[0], context);
+  const event = { preventDefault() {} };
+  await context.handleEntrySubmit(event);
+  context.draftPlayerInput.value = 'Alex';
+  context.draftSetInput.value = 'Unknown';
+  await context.handleEntrySubmit(event);
+  context.draftSetInput.value = 'Example';
+  context.draftWinsInput.value = '-1';
+  await context.handleEntrySubmit(event);
+  context.draftWinsInput.value = '0';
+  context.draftPlacementInput.value = '0';
+  await context.handleEntrySubmit(event);
+  assert.deepEqual(reasons, ['draft-player', 'draft-set', 'draft-record', 'draft-placement']);
+});
+
+test('new validation reasons are accepted and displayed without exposing raw metadata', async () => {
+  const { validateClientEvents } = await import('./audit-service.mjs');
+  const source = fs.readFileSync('admin-logs.js', 'utf8');
+  const definition = source.match(/^  function failureExplanation\(entry\) \{[\s\S]*?^  \}/m);
+  assert.ok(definition);
+  const context = vm.createContext({});
+  vm.runInContext(definition[0], context);
+  const reasons = [
+    'field-required', 'field-range', 'field-step', 'field-format',
+    'live-player-count', 'live-duplicate-player', 'live-starting-life',
+    'live-swap-players', 'live-rematch-players', 'live-restore-players',
+    'draft-player', 'draft-set', 'draft-record', 'draft-placement',
+    'card-token-section', 'card-duplicate', 'card-commander-legality', 'card-commander-pairing',
+  ];
+  const events = reasons.map((reason) => ({
+    id: randomUUID(), occurredAt: new Date().toISOString(), result: 'failed',
+    action: 'validation', actor: 'alex', page: '/livegame.html', entityId: '',
+    metadata: { reason, raw: 'private value' },
+  }));
+  const accepted = validateClientEvents(events, { username: 'alex' });
+  assert.equal(accepted.length, reasons.length);
+  for (const event of accepted) {
+    assert.deepEqual(Object.keys(event.metadata), ['reason']);
+    assert.notEqual(context.failureExplanation(event), 'No more specific explanation was captured for this event.');
+  }
 });
