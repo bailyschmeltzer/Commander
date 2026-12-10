@@ -1,4 +1,4 @@
-import { insertAuditEvents, listAuditEvents, recordServerFailure, validateClientEvents } from './audit-service.mjs';
+import { insertAuditEvents, listAuditEvents, recordServerFailure, recordServerSuccess, validateClientEvents } from './audit-service.mjs';
 import { listGameOptions, listGames } from './games-service.mjs';
 import { deleteGame, getGameForEdit, saveGame } from './game-entry-service.mjs';
 import { listPlayerStats } from './stats-service.mjs';
@@ -173,14 +173,20 @@ async function upgradeLegacyPassword(env, username, credential, password) {
 
 async function flushPasswordAudit(env) {
   const { results } = await env.GAMES_DB.prepare(
-    'SELECT id, occurred_at, action, actor, target FROM auth_audit_outbox ORDER BY occurred_at DESC, id DESC LIMIT 1000',
+    `SELECT o.id, o.occurred_at, o.action, o.actor, o.target, p.display_name
+     FROM auth_audit_outbox o LEFT JOIN auth_players p ON p.username = o.target
+     ORDER BY o.occurred_at DESC, o.id DESC LIMIT 1000`,
   ).all();
   if (!results.length) return;
   await insertAuditEvents(env.AUDIT_DB, results.map((entry) => ({
     id: entry.id, occurredAt: entry.occurred_at, result: 'success', action: entry.action,
     actor: entry.actor, source: 'Server: authentication', entityId: entry.target,
-    detail: entry.action === 'password-reset' ? 'Password reset by administrator' : 'Password changed',
-    metadata: {},
+    detail: entry.action === 'account-create'
+      ? `Account created for ${entry.display_name || entry.target} (username: ${entry.target})`
+      : entry.action === 'password-reset' ? 'Password reset by administrator' : 'Password changed',
+    metadata: entry.action === 'account-create'
+      ? { fields: { Player: entry.target, ...(entry.display_name ? { Name: entry.display_name } : {}) }, changes: [], omittedChanges: 0 }
+      : {},
   })));
   await env.GAMES_DB.batch(results.map((entry) =>
     env.GAMES_DB.prepare('DELETE FROM auth_audit_outbox WHERE id = ?').bind(entry.id)));
@@ -373,7 +379,18 @@ async function handleRequest(request, env, context) {
           ? await saveDeck(env.GAMES_DB, player, body, players)
           : request.method === 'PATCH'
             ? await transferDeck(env.GAMES_DB, player, body, players)
-            : await deleteDeck(env.GAMES_DB, player.username, body?.id, body?.revision);
+            : await deleteDeck(env.GAMES_DB, player, body?.id, body?.revision);
+        if (!result.error) {
+          const created = request.method === 'PUT' && body?.revision === null;
+          const action = request.method === 'DELETE' ? 'deck-delete' : created ? 'deck-save' : 'deck-update';
+          const detail = request.method === 'DELETE' ? 'Deck removed'
+            : request.method === 'PATCH' ? 'Deck owner changed' : created ? 'Deck saved' : 'Deck edited';
+          await recordServerSuccess(env.AUDIT_DB, player, action, result.deck?.id || body?.id, 'decks', detail, {
+            Name: result.deck?.name,
+            Owner: result.deck?.owner,
+            Commander: result.deck?.commander?.name,
+          });
+        }
         return result.error ? json({ error: result.error }, result.status) : json(result);
       }
       if (isLiveGame) {
@@ -390,6 +407,9 @@ async function handleRequest(request, env, context) {
           : url.pathname === '/api/live-game/finish'
             ? await finishLiveGame(env.GAMES_DB, player.username, body)
             : await writeLiveGame(env.GAMES_DB, player.username, body);
+        if (!result.error && url.pathname === '/api/live-game/finish' && result.id) {
+          await recordServerSuccess(env.AUDIT_DB, player, 'game-save', String(result.id), 'live game', 'Game saved from live game');
+        }
         return result.error ? json({ error: result.error }, result.status || 400) : json(result);
       }
       if (isDrafts) {
@@ -409,13 +429,16 @@ async function handleRequest(request, env, context) {
         if (request.headers.get('Origin') !== url.origin) return json({ error: 'Invalid request origin.' }, 403);
         if (request.method === 'DELETE') {
           if (!player.isAdmin) return json({ error: 'Administrator login required.' }, 403);
-          return await deleteDraftResult(env.GAMES_DB, url.searchParams.get('id') || '')
-            ? json({ ok: true }) : json({ error: 'Draft result not found.' }, 404);
+          const id = url.searchParams.get('id') || '';
+          if (!await deleteDraftResult(env.GAMES_DB, id)) return json({ error: 'Draft result not found.' }, 404);
+          await recordServerSuccess(env.AUDIT_DB, player, 'draft-delete', id, 'drafts', 'Draft result removed');
+          return json({ ok: true });
         }
         if (!(request.headers.get('Content-Type') || '').toLowerCase().startsWith('application/json')) return json({ error: 'Expected JSON.' }, 415);
         const body = await readJsonBody(request);
         const importId = typeof body?.legacyId === 'string' && body.legacyId.length <= 200 ? body.legacyId : '';
         const id = await saveDraftResult(env.GAMES_DB, body, { importId });
+        if (id) await recordServerSuccess(env.AUDIT_DB, player, 'draft-save', String(id), 'drafts', 'Draft result saved');
         return id ? json({ ok: true, id }, 201) : json({ error: 'Invalid draft result.' }, 400);
       }
       if (isCardLookup) {
@@ -480,9 +503,14 @@ async function handleRequest(request, env, context) {
         if (!player) return json({ error: 'Login required.' }, 401);
         const body = await readJsonBody(request, 2048);
         const power = body?.power === null ? null : body?.power;
-        return await setCommanderPower(env.GAMES_DB, body?.commander, power)
-          ? json({ ok: true }, 200, { 'Cache-Control': 'no-store' })
-          : json({ error: 'Invalid commander power level.' }, 400);
+        if (!await setCommanderPower(env.GAMES_DB, body?.commander, power)) {
+          return json({ error: 'Invalid commander power level.' }, 400);
+        }
+        await recordServerSuccess(env.AUDIT_DB, player, 'power-level-update', '', 'commander stats', 'Power level changed', {
+          Commander: typeof body.commander === 'string' ? body.commander : '',
+          Value: power === null ? 'Cleared' : String(power),
+        });
+        return json({ ok: true }, 200, { 'Cache-Control': 'no-store' });
       }
       if (isRecords) {
         const player = await readSession(request, players, env);
@@ -495,11 +523,12 @@ async function handleRequest(request, env, context) {
         }
         const body = await readJsonBody(request, 4096);
         if (request.method === 'PUT') {
-          return await saveRecord(env.GAMES_DB, body)
-            ? json({ ok: true }, 200, { 'Cache-Control': 'no-store' })
-            : json({ error: 'Invalid record.' }, 400);
+          if (!await saveRecord(env.GAMES_DB, body)) return json({ error: 'Invalid record.' }, 400);
+          await recordServerSuccess(env.AUDIT_DB, player, 'record-update', '', 'records', 'Record edited');
+          return json({ ok: true }, 200, { 'Cache-Control': 'no-store' });
         }
         const id = await createCustomRecord(env.GAMES_DB, body);
+        if (id) await recordServerSuccess(env.AUDIT_DB, player, 'record-save', String(id), 'records', 'Record saved');
         return id ? json({ ok: true, id }, 201, { 'Cache-Control': 'no-store' }) : json({ error: 'Invalid record.' }, 400);
       }
       if (isGameWrite) {
@@ -507,9 +536,10 @@ async function handleRequest(request, env, context) {
         if (request.method === 'DELETE') {
           const player = await readSession(request, players, env);
           if (!player?.isAdmin) return json({ error: 'Administrator login required.' }, 403);
-          return await deleteGame(env.GAMES_DB, url.searchParams.get('id') || '')
-            ? json({ ok: true }, 200, { 'Cache-Control': 'no-store' })
-            : json({ error: 'Game not found.' }, 404);
+          const id = url.searchParams.get('id') || '';
+          if (!await deleteGame(env.GAMES_DB, id)) return json({ error: 'Game not found.' }, 404);
+          await recordServerSuccess(env.AUDIT_DB, player, 'game-delete', id, 'history', 'Game removed');
+          return json({ ok: true }, 200, { 'Cache-Control': 'no-store' });
         }
         if (!(request.headers.get('Content-Type') || '').toLowerCase().startsWith('application/json')) {
           return json({ error: 'Expected JSON.' }, 415);
@@ -523,6 +553,9 @@ async function handleRequest(request, env, context) {
         }
         const result = await saveGame(env.GAMES_DB, body, { existingId: request.method === 'PUT' ? String(body.id || '') : '' });
         if (result.error) return json({ error: result.error }, result.status || 400);
+        const updated = request.method === 'PUT';
+        await recordServerSuccess(env.AUDIT_DB, player, updated ? 'game-update' : 'game-save', String(result.id || ''), 'history',
+          updated ? 'Game edited' : 'Game saved');
         return json({ ok: true, id: result.id }, request.method === 'POST' ? 201 : 200, { 'Cache-Control': 'no-store' });
       }
       if (isGameRead) {

@@ -82,6 +82,14 @@ export async function saveDeck(db, player, input, players = []) {
     || (input.revision !== null && (typeof input.revision !== 'string' || !REVISION.test(input.revision)))) {
     return { error: 'Invalid deck.', status: 400 };
   }
+  if (input.revision !== null && player.isAdmin) {
+    const current = await db.prepare('SELECT owner_user_id FROM deck_details WHERE id = ?').bind(input.deck.id).first();
+    if (!current) return { error: 'Deck is read-only, missing, or changed in another session. Reload before saving.', status: 409 };
+    const owner = players.find((entry) => entry.username === current.owner_user_id);
+    if (!owner) return { error: 'Deck owner is no longer a registered player. Choose a new owner before editing.', status: 409 };
+    const deck = { ...input.deck, ownerUserId: owner.username, owner: owner.displayName, updatedAt: new Date().toISOString() };
+    return writeDeck(db, deck, input.revision, owner.username);
+  }
   const owner = input.revision === null && player.isAdmin
     ? players.find((entry) => entry.username === input.deck.ownerUserId)
     : input.deck.ownerUserId === player.username ? player : null;
@@ -106,8 +114,13 @@ export async function transferDeck(db, player, input, players) {
   return writeDeck(db, deck, current.revision, current.deck.ownerUserId);
 }
 
-export async function deleteDeck(db, username, id, revision) {
+export async function deleteDeck(db, playerOrUsername, id, revision) {
   if (!ID.test(id || '') || !REVISION.test(revision || '')) return { error: 'Invalid deck.', status: 400 };
+  let username = typeof playerOrUsername === 'string' ? playerOrUsername : playerOrUsername.username;
+  if (playerOrUsername?.isAdmin) {
+    const current = await db.prepare('SELECT owner_user_id FROM deck_details WHERE id = ?').bind(id).first();
+    if (current) username = current.owner_user_id;
+  }
   const guard = 'EXISTS (SELECT 1 FROM deck_details WHERE id = ? AND owner_user_id = ? AND revision = ?)';
   const results = await db.batch([
     db.prepare(`DELETE FROM decks WHERE id = ? AND ${guard}

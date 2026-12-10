@@ -294,6 +294,8 @@
         return;
       }
       if (!response.ok || !Array.isArray(body?.players)) throw new Error(body?.error || 'Rankings are unavailable.');
+      await loadCommanderDeckKeys();
+      if (currentRequest !== requestId) return;
       data = body;
       render();
     } catch (error) {

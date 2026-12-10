@@ -171,9 +171,27 @@ function buildCommanderTextHtml(name, cardOverride = null) {
   return buildCommanderDisplayHtml(displayName, escapeHtml(displayName), cardOverride);
 }
 
+let commanderDeckKeys = null;
+
+// Fetched on every page load so a commander links as soon as a deck is built.
+async function loadCommanderDeckKeys() {
+  try {
+    const response = await fetch('/api/decks', { credentials: 'same-origin', cache: 'no-store' });
+    const body = await response.json();
+    if (!response.ok || !Array.isArray(body?.decks)) return;
+    commanderDeckKeys = new Set(body.decks
+      .flatMap((deck) => [deck.commander?.name, deck.secondCommanderName])
+      .filter(Boolean)
+      .map((name) => getIdentityKey(name)));
+  } catch (error) {
+    // Keep the previous state; links stay available when deck data cannot be checked.
+  }
+}
+
 function buildCommanderDeckLink(name) {
   const displayName = String(name || '').trim();
   if (!displayName) return '—';
+  if (commanderDeckKeys && !commanderDeckKeys.has(getIdentityKey(displayName))) return escapeHtml(displayName);
   const query = new URLSearchParams({ commander: displayName });
   return `<a class="history-drilldown-link" href="decklists.html?${escapeHtml(query)}">${escapeHtml(displayName)}</a>`;
 }

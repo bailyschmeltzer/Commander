@@ -433,6 +433,8 @@
         return;
       }
       if (!response.ok || !Array.isArray(body?.commanders)) throw new Error(body?.error || 'Commander stats are unavailable.');
+      await loadCommanderDeckKeys();
+      if (currentRequest !== requestId) return;
       data = body;
       render();
     } catch (error) {
