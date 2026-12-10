@@ -96,6 +96,8 @@
         return;
       }
       if (!response.ok || !Array.isArray(data?.players)) throw new Error(data?.error || 'Player stats are unavailable.');
+      await loadCommanderDeckKeys();
+      if (currentRequest !== requestId) return;
       players = data.players;
       render();
     } catch (error) {

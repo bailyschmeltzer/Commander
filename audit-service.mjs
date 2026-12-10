@@ -163,6 +163,28 @@ export async function insertAuditEvents(db, events) {
   await db.batch(statements);
 }
 
+// Best-effort: an audit outage must never fail the change that was already saved.
+export async function recordServerSuccess(db, player, action, entityId, source, detail, fields = {}) {
+  try {
+    const safeFields = Object.fromEntries(Object.entries(fields)
+      .filter(([, value]) => typeof value === 'string' && value.trim())
+      .map(([key, value]) => [key, value.trim().slice(0, 120)]));
+    await insertAuditEvents(db, [{
+      id: crypto.randomUUID(),
+      occurredAt: new Date().toISOString(),
+      result: 'success',
+      action,
+      actor: player?.username || 'Anonymous',
+      source: `Server: ${source}`,
+      entityId: typeof entityId === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(entityId) ? entityId : '',
+      detail,
+      metadata: { fields: safeFields, changes: [], omittedChanges: 0 },
+    }]);
+  } catch (error) {
+    console.error('Audit success event failed:', error);
+  }
+}
+
 export async function recordServerFailure(db, request, status, player, attemptedUsername) {
   const path = new URL(request.url).pathname;
   const action = path === '/api/auth/login' ? 'authentication' : 'request';
@@ -203,7 +225,7 @@ export async function listAuditEvents(db, search) {
   const page = Number(search.get('page') || '1');
   const size = Number(search.get('size') || '10');
   if (!['all', 'success', 'failed'].includes(result)
-    || !['all', 'authentication', 'request', 'password-reset', 'password-change', ...Object.keys(SUCCESS_DETAILS), ...Object.keys(FAILURE_DETAILS)].includes(action)
+    || !['all', 'authentication', 'request', 'password-reset', 'password-change', 'account-create', ...Object.keys(SUCCESS_DETAILS), ...Object.keys(FAILURE_DETAILS)].includes(action)
     || !Number.isSafeInteger(page) || page < 1 || page > 1000000
     || ![10, 50, 100, 1000].includes(size)
     || (from && !/^\d{4}-\d{2}-\d{2}$/.test(from))

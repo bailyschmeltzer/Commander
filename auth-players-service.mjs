@@ -47,9 +47,14 @@ export async function registerGamePlayers(db, configured) {
         } while (usernames.has(username) || naturalNames.has(username));
       }
       usernames.add(username);
-      return db.prepare('INSERT OR IGNORE INTO auth_players (name_key, username, display_name) VALUES (?, ?, ?)')
-        .bind(key, username, displayName);
-    });
+      // changes() ties the audit row to the preceding insert actually creating the account.
+      return [
+        db.prepare('INSERT OR IGNORE INTO auth_players (name_key, username, display_name) VALUES (?, ?, ?)')
+          .bind(key, username, displayName),
+        db.prepare('INSERT INTO auth_audit_outbox (id, occurred_at, action, actor, target) SELECT ?, ?, ?, ?, ? WHERE changes() = 1')
+          .bind(crypto.randomUUID(), new Date().toISOString(), 'account-create', 'System', username),
+      ];
+    }).flat();
     await db.batch(statements);
   }
   throw new Error('Could not register recorded players after concurrent updates');

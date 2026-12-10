@@ -21,7 +21,7 @@
   }
 
   function canCurrentUserEditDeck(deck) {
-    return Boolean(deckBuilderUser && deck?.ownerUserId && deck.ownerUserId === deckBuilderUser.username);
+    return Boolean(deckBuilderUser && deck?.ownerUserId && (deckBuilderUser.isAdmin || deck.ownerUserId === deckBuilderUser.username));
   }
 
   function getDeckReadOnlyMessage() {
@@ -3848,7 +3848,7 @@
     }
     if (deckBuilderHasUnsavedChanges && activeDeckBuilderRecord) {
       renderDeckBuilderPage();
-      setDeckBuilderSaveStatus(user?.username === activeDeckBuilderRecord.ownerUserId
+      setDeckBuilderSaveStatus(user?.username === activeDeckBuilderRecord.ownerUserId || user?.isAdmin
         ? 'Unsaved changes retained.' : 'Unsaved changes retained. Log in as the deck owner to save.', 'error');
       return;
     }

@@ -37,6 +37,7 @@ test('player stats applies mobile labels after loading rows', async () => {
     compareNumberValues: (a, b) => a - b,
     finalizeSortResult: (value) => value,
     buildCommanderDeckLink: () => '—',
+    loadCommanderDeckKeys: async () => {},
     updateSortableTableIndicators() {},
     applyResponsiveTableLabels() { labeled += 1; },
   });
@@ -189,13 +190,17 @@ test('commander deck links escape labels and preserve special characters', () =>
   assert.ok(declaration);
   const context = vm.createContext({
     URLSearchParams,
+    getIdentityKey: (value) => String(value).trim().toLowerCase(),
     escapeHtml: (value) => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
   });
-  vm.runInContext(declaration[0], context);
+  vm.runInContext(`let commanderDeckKeys = null; ${declaration[0]}`, context);
   const link = context.buildCommanderDeckLink('A & <B>');
   assert.match(link, /href="decklists\.html\?commander=A\+%26\+%3CB%3E"/);
   assert.match(link, />A &amp; &lt;B&gt;<\/a>/);
   assert.equal(context.buildCommanderDeckLink(''), '—');
+  vm.runInContext("commanderDeckKeys = new Set(['built'])", context);
+  assert.equal(context.buildCommanderDeckLink('No Deck <X>'), 'No Deck &lt;X&gt;');
+  assert.match(context.buildCommanderDeckLink('Built'), /<a /);
 });
 
 test('history requests all players without filtering on the URL sentinel', () => {

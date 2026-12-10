@@ -130,6 +130,21 @@ test('audit records changes and failures, excludes successful reads and logins, 
   assert.equal(invalid.status, 400);
 });
 
+test('new player accounts are audited with their usernames', async () => {
+  const { default: worker } = await import('./auth-worker.mjs');
+  const db = database();
+  const env = environment(db);
+  const admin = await login(worker, env, 'baily', 'private-test-password-only');
+  db.sqlite.exec("PRAGMA foreign_keys = OFF; INSERT INTO game_participants (game_id, position, player, commander) VALUES ('g1', 0, 'Zed Newcomer', 'Test')");
+  assert.equal((await request(worker, env, '/api/decks/owners', { headers: { Cookie: admin } })).status, 200);
+  assert.equal((await request(worker, env, '/api/decks/owners', { headers: { Cookie: admin } })).status, 200);
+  const logs = await (await request(worker, env, '/api/admin/audit?action=account-create', { headers: { Cookie: admin } })).json();
+  assert.equal(logs.total, 1);
+  assert.equal(logs.entries[0].detail, 'Account created for Zed Newcomer (username: zed)');
+  assert.equal(logs.entries[0].entity_id, 'zed');
+  assert.equal(logs.entries[0].result, 'success');
+});
+
 test('reset requests are unverified, deduplicated and resolved by an audited admin reset', async () => {
   const { default: worker } = await import('./auth-worker.mjs');
   const gamesDb = database();

@@ -90,7 +90,7 @@ test('full deck storage preserves large records, ownership, and revision conflic
 });
 
 test('only administrators can assign or transfer ownership without changing deck contents', async () => {
-  const { readDeck, saveDeck, transferDeck } = await import('./deck-storage-service.mjs');
+  const { readDeck, saveDeck, transferDeck, deleteDeck } = await import('./deck-storage-service.mjs');
   const db = database();
   const alex = { username: 'alex', displayName: 'Alex' };
   const blair = { username: 'blair', displayName: 'Blair' };
@@ -106,7 +106,6 @@ test('only administrators can assign or transfer ownership without changing deck
   assert.equal(saved.deck.owner, 'Alex');
   assert.equal((await transferDeck(db, alex, { id: deck.id, revision: saved.revision, ownerUserId: 'blair' }, players)).status, 403);
   assert.equal((await transferDeck(db, admin, { id: deck.id, revision: saved.revision, ownerUserId: 'unknown' }, players)).status, 400);
-  assert.equal((await saveDeck(db, admin, { deck: { ...deck, name: 'Forged edit', ownerUserId: 'admin' }, revision: saved.revision }, players)).status, 409);
 
   const transferred = await transferDeck(db, admin, {
     id: deck.id, revision: saved.revision, ownerUserId: 'blair', deck: { ...deck, name: 'Forged edit' },
@@ -118,7 +117,13 @@ test('only administrators can assign or transfer ownership without changing deck
   assert.equal(db.sqlite.prepare('SELECT owner FROM decks WHERE id = ?').get(deck.id).owner, 'Blair');
   assert.equal((await transferDeck(db, admin, { id: deck.id, revision: saved.revision, ownerUserId: 'alex' }, players)).status, 409);
   assert.equal((await saveDeck(db, alex, { deck, revision: transferred.revision }, players)).status, 409);
-  assert.equal((await saveDeck(db, blair, { deck: transferred.deck, revision: transferred.revision }, players)).deck.owner, 'Blair');
+  const blairSaved = await saveDeck(db, blair, { deck: transferred.deck, revision: transferred.revision }, players);
+  assert.equal(blairSaved.deck.owner, 'Blair');
+  const adminEdit = await saveDeck(db, admin, { deck: { ...blairSaved.deck, name: 'Admin edit', ownerUserId: 'admin' }, revision: blairSaved.revision }, players);
+  assert.equal(adminEdit.deck.name, 'Admin edit');
+  assert.equal(adminEdit.deck.ownerUserId, 'blair');
+  assert.equal((await saveDeck(db, admin, { deck: adminEdit.deck, revision: blairSaved.revision }, players)).status, 409);
+  assert.equal((await deleteDeck(db, admin, deck.id, adminEdit.revision)).ok, true);
 });
 
 test('a concurrent deck edit cannot be overwritten by an owner transfer', async () => {
