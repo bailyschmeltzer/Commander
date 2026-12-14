@@ -75,10 +75,10 @@ test('head-to-head counts shared multiplayer wins, other winners and draws', asy
   });
   const games = [game('a', 'Alex'), game('b', 'Blair'), game('c', 'Casey'), game('d', 'Alex', 'draw')];
   assert.deepEqual(computeHeadToHead(games, 'player', 'alex', 'Blair'), {
-    games: 4, firstWins: 1, secondWins: 1, otherWins: 1, draws: 1,
+    games: 4, firstWins: 1, secondWins: 1, otherWins: 1, draws: 1, firstKills: 0, secondKills: 0,
   });
   assert.deepEqual(computeHeadToHead(games, 'commander', 'Atraxa', 'Muldrotha'), {
-    games: 4, firstWins: 1, secondWins: 1, otherWins: 1, draws: 1,
+    games: 4, firstWins: 1, secondWins: 1, otherWins: 1, draws: 1, firstKills: 0, secondKills: 0,
   });
   assert.equal(computeHeadToHead(games, 'player', 'Alex', 'alex'), null);
 });
@@ -91,10 +91,49 @@ test('head-to-head distinguishes player names while preserving commander normali
   }));
   games[0].finishOrder[0] = 'ann-marie';
   assert.deepEqual(computeHeadToHead(games, 'player', 'ann-marie', 'Alex'), {
-    games: 1, firstWins: 1, secondWins: 0, otherWins: 0, draws: 0,
+    games: 1, firstWins: 1, secondWins: 0, otherWins: 0, draws: 0, firstKills: 0, secondKills: 0,
   });
   assert.equal(computeHeadToHead(games, 'player', 'Ann-Marie', 'Ann Marie').games, 0);
   assert.equal(computeHeadToHead(games, 'commander', 'Atraxa Praetors Voice', 'Other').games, 2);
+});
+
+test('head-to-head counts only named kills between selections, including draws', async () => {
+  const { computeHeadToHead } = await import('./rankings-service.mjs');
+  const game = (id, rows, result = 'win') => ({
+    id, date: '2026-01-02', result, finishOrder: rows.map((row) => row.player), playerRows: rows,
+  });
+  const games = [
+    game('first', [
+      { player: 'Alex', commander: 'Atraxa', place: 1, kills: 2, killed: ['blair', 'Casey'] },
+      { player: 'Blair', commander: 'Muldrotha', place: 2 },
+      { player: 'Casey', commander: 'Other', place: 3 },
+    ]),
+    game('second', [
+      { player: 'Blair', commander: 'Muldrotha', place: 1, killed: ['ALEX'] },
+      { player: 'Alex', commander: 'Atraxa', place: 2 },
+    ]),
+    game('draw', [
+      { player: 'Alex', commander: 'Atraxa', place: 1, killed: ['Jordan', 'jordan'] },
+      { player: 'Blair', commander: 'Muldrotha', place: 1, kills: 3 },
+      { player: 'Jordan', commander: 'Muldrotha', place: 3 },
+    ], 'draw'),
+    game('other', [
+      { player: 'Alex', commander: 'Atraxa', place: 1, killed: ['Casey'] },
+      { player: 'Casey', commander: 'Other', place: 2 },
+    ]),
+  ];
+  const players = computeHeadToHead(games, 'player', 'Alex', 'Blair');
+  assert.equal(players.games, 3);
+  assert.equal(players.firstKills, 1);
+  assert.equal(players.secondKills, 1);
+  const commanders = computeHeadToHead(games, 'commander', 'Atraxa', 'Muldrotha');
+  assert.equal(commanders.games, 3);
+  assert.equal(commanders.firstKills, 2);
+  assert.equal(commanders.secondKills, 1);
+  assert.equal(commanders.draws, 1);
+  const reversed = computeHeadToHead(games, 'player', 'Blair', 'Alex');
+  assert.equal(reversed.firstKills, players.secondKills);
+  assert.equal(reversed.secondKills, players.firstKills);
 });
 
 test('deck history retains 25 revisions and restores with authorization and conflict checks', async () => {
@@ -716,6 +755,8 @@ test('game history API requires an authenticated session', async () => {
   const compared = await comparison.json();
   assert.ok(compared.games > 0);
   assert.equal(compared.firstWins + compared.secondWins + compared.otherWins + compared.draws, compared.games);
+  assert.equal(compared.firstKills, 1);
+  assert.equal(compared.secondKills, 0);
   assert.equal((await call('/api/stats/head-to-head?type=player&first=Alex&second=Alex', { headers: { Cookie: cookie } })).status, 400);
   assert.equal((await call('/api/stats/head-to-head?type=player&first=Ann-Marie&second=Ann%20Marie', { headers: { Cookie: cookie } })).status, 200);
 });

@@ -62,7 +62,7 @@
       if (!response.ok) throw new Error(result.error || 'Comparison unavailable.');
       if (current !== comparisonRequestId) return;
       const rate = (wins) => result.games ? `${(wins * 100 / result.games).toFixed(1)}%` : '—';
-      comparisonResult.textContent = `${result.games} shared games: ${first} won ${result.firstWins} (${rate(result.firstWins)}); ${second} won ${result.secondWins} (${rate(result.secondWins)}); other winners ${result.otherWins}; drawn games ${result.draws}.`;
+      comparisonResult.textContent = `${result.games} shared games: ${first} won ${result.firstWins} (${rate(result.firstWins)}); ${second} won ${result.secondWins} (${rate(result.secondWins)}); other winners ${result.otherWins}; drawn games ${result.draws}. Recorded kills: ${first} → ${second}: ${result.firstKills}; ${second} → ${first}: ${result.secondKills}.`;
     } catch (error) {
       if (current === comparisonRequestId) comparisonResult.textContent = error instanceof TypeError ? 'Unable to reach the comparison service.' : error.message;
     }
