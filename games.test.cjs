@@ -63,6 +63,128 @@ function seed(db, buildGameRecord, games) {
   }
 }
 
+test('head-to-head counts shared multiplayer wins, other winners and draws', async () => {
+  const { computeHeadToHead } = await import('./rankings-service.mjs');
+  const game = (id, winner, result = 'win') => ({
+    id, date: '2026-01-02', result, finishOrder: [winner, ...['Alex', 'Blair', 'Casey'].filter((name) => name !== winner)],
+    playerRows: [
+      { player: 'Alex', commander: 'Atraxa', place: winner === 'Alex' ? 1 : 2 },
+      { player: 'Blair', commander: 'Muldrotha', place: winner === 'Blair' ? 1 : 3 },
+      { player: 'Casey', commander: 'Edgar', place: winner === 'Casey' ? 1 : 4 },
+    ],
+  });
+  const games = [game('a', 'Alex'), game('b', 'Blair'), game('c', 'Casey'), game('d', 'Alex', 'draw')];
+  assert.deepEqual(computeHeadToHead(games, 'player', 'alex', 'Blair'), {
+    games: 4, firstWins: 1, secondWins: 1, otherWins: 1, draws: 1,
+  });
+  assert.deepEqual(computeHeadToHead(games, 'commander', 'Atraxa', 'Muldrotha'), {
+    games: 4, firstWins: 1, secondWins: 1, otherWins: 1, draws: 1,
+  });
+  assert.equal(computeHeadToHead(games, 'player', 'Alex', 'alex'), null);
+});
+
+test('head-to-head distinguishes player names while preserving commander normalization', async () => {
+  const { computeHeadToHead } = await import('./rankings-service.mjs');
+  const games = ['Ann-Marie', 'Ann Marie'].map((player, index) => ({
+    id: `name-${index}`, date: '2026-01-02', finishOrder: [player, 'Alex'],
+    playerRows: [{ player, commander: 'Atraxa, Praetors’ Voice', place: 1 }, { player: 'Alex', commander: 'Other', place: 2 }],
+  }));
+  games[0].finishOrder[0] = 'ann-marie';
+  assert.deepEqual(computeHeadToHead(games, 'player', 'ann-marie', 'Alex'), {
+    games: 1, firstWins: 1, secondWins: 0, otherWins: 0, draws: 0,
+  });
+  assert.equal(computeHeadToHead(games, 'player', 'Ann-Marie', 'Ann Marie').games, 0);
+  assert.equal(computeHeadToHead(games, 'commander', 'Atraxa Praetors Voice', 'Other').games, 2);
+});
+
+test('deck history retains 25 revisions and restores with authorization and conflict checks', async () => {
+  const { saveDeck, readDeck, listDeckHistory, readDeckHistory, restoreDeckHistory } = await import('./deck-storage-service.mjs');
+  const db = database();
+  const owner = { username: 'alex', displayName: 'Alex' };
+  const other = { username: 'blair', displayName: 'Blair' };
+  let saved = await saveDeck(db, owner, { revision: null, deck: {
+    id: 'history-deck', name: 'Version 0', ownerUserId: 'alex', commander: null,
+    secondCommander: null, cards: [], maybeboard: [], tokens: [],
+  } });
+  for (let index = 1; index <= 27; index += 1) {
+    saved = await saveDeck(db, owner, { deck: { ...saved.deck, name: `Version ${index}` }, revision: saved.revision });
+    assert.ok(saved.revision);
+  }
+  const versions = (await listDeckHistory(db, 'history-deck')).versions;
+  assert.equal(versions.length, 25);
+  assert.equal(versions[0].name, 'Version 26');
+  assert.equal(versions[24].name, 'Version 2');
+  assert.equal((await readDeckHistory(db, 'history-deck', versions[0].revision)).deck.name, 'Version 26');
+  const input = { id: 'history-deck', revision: saved.revision, version: versions[24].revision };
+  assert.equal((await restoreDeckHistory(db, other, input)).status, 403);
+  const restored = await restoreDeckHistory(db, owner, input);
+  assert.equal(restored.deck.name, 'Version 2');
+  assert.equal(restored.deck.ownerUserId, 'alex');
+  assert.equal((await restoreDeckHistory(db, owner, input)).status, 409);
+  assert.equal((await listDeckHistory(db, 'history-deck')).versions.length, 25);
+  assert.equal((await readDeck(db, 'history-deck')).deck.name, 'Version 2');
+});
+
+test('deleted decks can be restored by their owner without overwriting existing decks', async () => {
+  const { saveDeck, deleteDeck, listDeletedDecks, restoreDeletedDeck } = await import('./deck-storage-service.mjs');
+  const db = database();
+  const owner = { username: 'alex', displayName: 'Alex' };
+  const other = { username: 'blair', displayName: 'Blair' };
+  const deck = { id: 'deleted-deck', name: 'Deck', ownerUserId: 'alex', commander: null,
+    secondCommander: null, cards: [{ name: 'Card' }], maybeboard: [], tokens: [] };
+  const saved = await saveDeck(db, owner, { revision: null, deck });
+  assert.equal((await deleteDeck(db, owner, deck.id, saved.revision)).ok, true);
+  assert.equal((await listDeletedDecks(db, owner)).decks.length, 1);
+  assert.equal((await listDeletedDecks(db, other)).decks.length, 0);
+  assert.equal((await restoreDeletedDeck(db, other, deck.id)).status, 403);
+  assert.equal((await saveDeck(db, owner, { revision: null, deck })).status, 409);
+  const restored = await restoreDeletedDeck(db, owner, deck.id);
+  assert.equal(restored.deck.cards[0].name, 'Card');
+  assert.equal((await listDeletedDecks(db, owner)).decks.length, 0);
+  assert.equal((await restoreDeletedDeck(db, owner, deck.id)).status, 404);
+});
+
+test('deleted games restore participants and reject collisions and expired records', async () => {
+  const { buildGameRecord } = await import('./games-service.mjs');
+  const { deleteGame, listDeletedGames, restoreDeletedGame } = await import('./game-entry-service.mjs');
+  const db = database();
+  const original = { id: 'recover-game', date: '2026-01-02', finishOrder: ['Alex', 'Blair'],
+    playerRows: [{ player: 'Alex', commander: 'Atraxa', place: 1 }, { player: 'Blair', commander: 'Edgar', place: 2 }] };
+  seed(db, buildGameRecord, [original]);
+  assert.equal(await deleteGame(db, original.id), true);
+  assert.equal((await listDeletedGames(db)).games.length, 1);
+  seed(db, buildGameRecord, [{ ...original, notes: 'newer' }]);
+  assert.equal((await restoreDeletedGame(db, original.id)).status, 409);
+  assert.equal(JSON.parse(db.sqlite.prepare('SELECT raw FROM games WHERE id = ?').get(original.id).raw).notes, 'newer');
+  db.sqlite.prepare('DELETE FROM game_participants WHERE game_id = ?').run(original.id);
+  db.sqlite.prepare('DELETE FROM games WHERE id = ?').run(original.id);
+  assert.equal((await restoreDeletedGame(db, original.id)).ok, true);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM game_participants WHERE game_id = ?').get(original.id).count, 2);
+  assert.equal(await deleteGame(db, original.id), true);
+  db.sqlite.prepare("UPDATE deleted_games SET expires_at = '2000-01-01T00:00:00.000Z'").run();
+  assert.equal((await restoreDeletedGame(db, original.id)).status, 404);
+});
+
+test('scheduled cleanup purges only expired recovery data and associated deck history', async () => {
+  const { saveDeck, deleteDeck } = await import('./deck-storage-service.mjs');
+  const { purgeExpiredRecovery } = await import('./recovery-service.mjs');
+  const db = database();
+  const owner = { username: 'alex', displayName: 'Alex' };
+  const deck = { id: 'expired', name: 'Deck', ownerUserId: 'alex', commander: null, secondCommander: null,
+    cards: [], maybeboard: [], tokens: [] };
+  const saved = await saveDeck(db, owner, { revision: null, deck });
+  const updated = await saveDeck(db, owner, { revision: saved.revision, deck: { ...deck, name: 'Updated' } });
+  assert.equal((await deleteDeck(db, owner, deck.id, updated.revision)).ok, true);
+  db.sqlite.prepare("UPDATE deleted_decks SET expires_at = '2000-01-01T00:00:00.000Z'").run();
+  const recent = await saveDeck(db, owner, { revision: null, deck: { ...deck, id: 'recent' } });
+  assert.equal((await deleteDeck(db, owner, 'recent', recent.revision)).ok, true);
+  await purgeExpiredRecovery(db);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM deleted_decks').get().count, 1);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM deleted_deck_chunks').get().count, 1);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM deck_history').get().count, 0);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM deck_history_chunks').get().count, 0);
+});
+
 test('full deck storage preserves large records, ownership, and revision conflicts', async () => {
   const { readDeck, saveDeck, deleteDeck } = await import('./deck-storage-service.mjs');
   const db = database();
@@ -198,6 +320,23 @@ test('deck card lookup maps legality, tokens, faces, and bulk results', async ()
   assert.equal(result.cards.length, 1);
   assert.deepEqual(JSON.parse(urls.at(-1)[1].body).identifiers, [{ name: 'Test' }, { name: 'Missing' }]);
   assert.ok((await fetchDeckCollection([''], mock)).error);
+});
+
+test('Commander ban list follows Scryfall banned results and rejects invalid responses', async () => {
+  const { fetchCommanderBanList } = await import('./deck-cards-service.mjs');
+  const urls = [];
+  const result = await fetchCommanderBanList(async (url) => {
+    urls.push(new URL(url));
+    const second = urls.length === 2;
+    return Response.json({ has_more: !second, data: [second
+      ? { name: 'Banned // Back', card_faces: [{ name: 'Banned' }, { name: 'Back' }], legalities: { commander: 'banned' } }
+      : { name: 'Black Lotus', legalities: { commander: 'banned' } }] });
+  });
+  assert.deepEqual(result.names, ['Black Lotus', 'Banned // Back', 'Banned', 'Back']);
+  assert.equal(urls[0].searchParams.get('q'), 'banned:commander');
+  assert.equal(urls[1].searchParams.get('page'), '2');
+  await assert.rejects(() => fetchCommanderBanList(async () =>
+    Response.json({ has_more: false, data: [{ name: 'Sol Ring', legalities: { commander: 'legal' } }] })), /invalid Commander ban list/);
 });
 
 test('recommendation searches validate inputs, constrain legality and identity, and surface Scryfall errors', async () => {
@@ -364,6 +503,18 @@ test('deck detail API enforces login, origin, ownership and optimistic updates',
   }));
   const alex = await login('alex');
   const blair = await login('blair');
+  assert.equal((await call('/api/deck-cards?mode=banned')).status, 401);
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => Response.json({
+      has_more: false, data: [{ name: 'Black Lotus', legalities: { commander: 'banned' } }],
+    });
+    const banList = await call('/api/deck-cards?mode=banned', { headers: { Cookie: alex } });
+    assert.equal(banList.status, 200);
+    assert.deepEqual((await banList.json()).names, ['Black Lotus']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
   assert.equal((await call('/api/deck-cards?mode=recommendations&category=draw&identity=c&page=1')).status, 401);
   assert.equal((await call('/api/deck-cards?mode=recommendations&category=bad&identity=c&page=1', { headers: { Cookie: alex } })).status, 400);
   assert.equal((await call('/api/deck-cards?mode=recommendations&category=draw&identity=c&page=1&maxPrice=-1', { headers: { Cookie: alex } })).status, 400);
@@ -379,6 +530,25 @@ test('deck detail API enforces login, origin, ownership and optimistic updates',
   assert.equal((await call('/api/decks/detail', {
     method: 'PUT', headers: { ...headers, Cookie: blair }, body: JSON.stringify({ deck, revision: saved.revision }),
   })).status, 403);
+  const updated = await (await call('/api/decks/detail', {
+    method: 'PUT', headers, body: JSON.stringify({ deck: { ...deck, name: 'Updated' }, revision: saved.revision }),
+  })).json();
+  assert.equal((await call('/api/decks/history?id=deck-api')).status, 401);
+  const versions = await (await call('/api/decks/history?id=deck-api', { headers: { Cookie: alex } })).json();
+  assert.equal(versions.versions[0].name, 'Test');
+  const restoreBody = JSON.stringify({ id: deck.id, revision: updated.revision, version: versions.versions[0].revision });
+  assert.equal((await call('/api/decks/history', { method: 'POST', headers: { ...headers, Cookie: blair }, body: restoreBody })).status, 403);
+  const restoredResponse = await call('/api/decks/history', { method: 'POST', headers, body: restoreBody });
+  assert.equal(restoredResponse.status, 200);
+  const restoredVersion = await restoredResponse.json();
+  assert.equal((await call('/api/decks/detail', {
+    method: 'DELETE', headers, body: JSON.stringify({ id: deck.id, revision: restoredVersion.revision }),
+  })).status, 200);
+  assert.equal((await call('/api/recovery')).status, 401);
+  const recovery = await (await call('/api/recovery', { headers: { Cookie: alex } })).json();
+  assert.equal(recovery.decks[0].id, deck.id);
+  assert.equal((await call('/api/recovery', { method: 'POST', headers: { ...headers, Cookie: blair }, body: JSON.stringify({ type: 'deck', id: deck.id }) })).status, 403);
+  assert.equal((await call('/api/recovery', { method: 'POST', headers, body: JSON.stringify({ type: 'deck', id: deck.id }) })).status, 200);
   assert.equal((await call('/api/deck-cards?mode=card&name=Test')).status, 401);
 });
 
@@ -539,6 +709,15 @@ test('game history API requires an authenticated session', async () => {
   assert.equal((await call('/api/stats/rankings')).status, 401);
   const rankings = await (await call('/api/stats/rankings', { headers: { Cookie: cookie } })).json();
   assert.equal(rankings.players[0].rank, 1);
+  const comparisonPath = '/api/stats/head-to-head?type=player&first=Alex&second=Blair';
+  assert.equal((await call(comparisonPath)).status, 401);
+  const comparison = await call(comparisonPath, { headers: { Cookie: cookie } });
+  assert.equal(comparison.status, 200);
+  const compared = await comparison.json();
+  assert.ok(compared.games > 0);
+  assert.equal(compared.firstWins + compared.secondWins + compared.otherWins + compared.draws, compared.games);
+  assert.equal((await call('/api/stats/head-to-head?type=player&first=Alex&second=Alex', { headers: { Cookie: cookie } })).status, 400);
+  assert.equal((await call('/api/stats/head-to-head?type=player&first=Ann-Marie&second=Ann%20Marie', { headers: { Cookie: cookie } })).status, 200);
 });
 
 test('only administrators can delete a saved game', async () => {
@@ -579,6 +758,13 @@ test('only administrators can delete a saved game', async () => {
   assert.equal((await remove({ Origin: 'https://example.test', Cookie: adminCookie })).status, 200);
   assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM games WHERE id = ?').get('one').count, 0);
   assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM game_participants WHERE game_id = ?').get('one').count, 0);
+  const recoveryBody = JSON.stringify({ type: 'game', id: 'one' });
+  const recoveryHeaders = { Origin: 'https://example.test', 'Content-Type': 'application/json' };
+  assert.equal((await call('/api/recovery', { method: 'POST', headers: { ...recoveryHeaders, Cookie: playerCookie }, body: recoveryBody })).status, 403);
+  const listed = await (await call('/api/recovery', { headers: { Cookie: adminCookie } })).json();
+  assert.equal(listed.games[0].id, 'one');
+  assert.equal((await call('/api/recovery', { method: 'POST', headers: { ...recoveryHeaders, Cookie: adminCookie }, body: recoveryBody })).status, 200);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM game_participants WHERE game_id = ?').get('one').count, 2);
 });
 
 test('rankings rate players, order streaks, and canonicalize commanders on the server', async () => {
@@ -704,8 +890,8 @@ test('deck library readiness checks complete records, banned cards and partner c
   assert.deepEqual(statuses, {
     banned: 'Banned cards found', colorless: 'Ready', 'colorless-illegal': 'Color identity violations', extort: 'Ready',
     incomplete: 'Validation unavailable', invalid: 'Validation unavailable', missing: 'Validation unavailable',
-    'not-legal': 'Legality needs review', 'off-color': 'Color identity violations', partners: 'Ready', ready: 'Ready',
-    'unknown-commander': 'Legality needs review', 'unknown-legality': 'Legality needs review',
+    'not-legal': 'Ready', 'off-color': 'Color identity violations', partners: 'Ready', ready: 'Ready',
+    'unknown-commander': 'Ready', 'unknown-legality': 'Ready',
   });
 });
 
@@ -724,7 +910,9 @@ test('deck readiness follows saved revisions and stale edits cannot replace it',
   const changedDeck = { ...deck, cards: [{ name: 'Un-card', isCommanderLegal: false }, ...deck.cards.slice(1)] };
   const second = await saveDeck(db, player, { deck: changedDeck, revision: first.revision });
   assert.equal((await saveDeck(db, player, { deck, revision: first.revision })).status, 409);
-  assert.equal((await listDecks(db)).decks[0].status, 'Legality needs review');
+  assert.equal((await listDecks(db)).decks[0].status, 'Ready');
+  db.sqlite.prepare("UPDATE deck_readiness SET status = 'Legality needs review' WHERE deck_id = ?").run(deck.id);
+  assert.equal((await listDecks(db)).decks[0].status, 'Ready');
   db.sqlite.prepare('UPDATE deck_readiness SET revision = ? WHERE deck_id = ?').run(first.revision, deck.id);
   assert.equal((await listDecks(db)).decks[0].status, 'Validation unavailable');
   assert.equal((await deleteDeck(db, player.username, deck.id, second.revision)).ok, true);
@@ -786,7 +974,7 @@ test('readiness backfill preserves a concurrent edit and handles multi-page deck
     return originalBatch(statements);
   };
   assert.deepEqual(await backfillDeckReadiness(db), { updated: 0, unavailable: 0, changed: 1 });
-  assert.equal((await listDecks(db)).decks[0].status, 'Legality needs review');
+  assert.equal((await listDecks(db)).decks[0].status, 'Ready');
   assert.equal((await listDecks(db)).decks[0].secondCommanderName, 'New partner');
 });
 
@@ -1188,11 +1376,15 @@ test('records derive from games, accept manual values, and keep the best', async
   assert.equal(await saveRecord(db, { id: 'earliest-turn-win', value: '5', holder: 'Casey', date: '2026-04-01' }), true);
   assert.equal(await saveRecord(db, { id: 'most-kills-one-game', value: '1', holder: 'Casey' }), true);
   assert.equal(await saveRecord(db, { id: 'longest-game', value: 'abc' }), false);
+  assert.equal(await saveRecord(db, { id: 'longest-game', value: '1,000.5' }), true);
+  assert.equal(await saveRecord(db, { id: 'longest-game', value: '1,00' }), false);
+  assert.equal(await saveRecord(db, { id: 'longest-game', value: '12minutes' }), false);
   assert.equal(await saveRecord(db, { id: 'missing-custom', value: '1' }), false);
   records = byKey(await listRecords(db));
   assert.equal(records['earliest-turn-win'].holder, 'Casey');
   assert.equal(records['earliest-turn-win'].source, 'manual');
   assert.equal(records['most-kills-one-game'].holder, 'Alex');
+  assert.equal(records['longest-game'].value, '1000.5');
 
   const id = await createCustomRecord(db, { title: 'Most treasures', unit: 'treasures', value: '27', holder: 'Dana' });
   assert.ok(id);
@@ -1203,6 +1395,23 @@ test('records derive from games, accept manual values, and keep the best', async
   assert.equal(all.at(-1).value, '30');
   assert.equal(all.at(-1).isCustom, true);
 });
+
+test('drawn-game kill credits cannot exceed actual eliminations', async () => {
+  const { validateGameEntry } = await import('./game-entry-service.mjs');
+  const rows = [
+    { player: 'Alex', place: 1, kills: 1, turnKilled: null, killed: [] },
+    { player: 'Blair', place: 1, kills: 0, turnKilled: null, killed: [] },
+  ];
+  assert.match(validateGameEntry(rows, { isDraw: true }), /only 0 eliminations/);
+  rows[0].kills = 0;
+  assert.equal(validateGameEntry(rows, { isDraw: true }), '');
+  rows.push({ player: 'Casey', place: 3, kills: 0, turnKilled: 4, killed: [] });
+  rows[0].kills = 1;
+  assert.equal(validateGameEntry(rows, { isDraw: true }), '');
+  rows[1].kills = 1;
+  assert.match(validateGameEntry(rows, { isDraw: true }), /only 1 elimination/);
+});
+
 test('game entry validates, canonicalizes names, saves, and edits games', async () => {
   const { buildGameRecord, listGames } = await import('./games-service.mjs');
   const { getGame, getGameForEdit, saveGame } = await import('./game-entry-service.mjs');
@@ -1340,6 +1549,9 @@ test('editing a draw with no eliminations preserves unrelated live statistics', 
   seed(db, buildGameRecord, [game]);
   const editRevision = (await getGameForEdit(db, game.id)).editRevision;
   const changedRows = rows.map((row) => ({ ...row, place: 1, turnKilled: null }));
+  const invalidRows = changedRows.map((row, index) => ({ ...row, kills: index === 0 ? 1 : 0 }));
+  assert.match((await saveGame(db, { date: game.date, rows: invalidRows, editRevision }, { existingId: game.id })).error, /only 0 eliminations/);
+  assert.equal((await getGameForEdit(db, game.id)).editRevision, editRevision);
   assert.equal((await saveGame(db, { date: game.date, rows: changedRows, editRevision }, { existingId: game.id })).id, game.id);
   const summary = (await getGameForEdit(db, game.id)).liveSummary;
   assert.equal(summary.durationMinutes, 45);

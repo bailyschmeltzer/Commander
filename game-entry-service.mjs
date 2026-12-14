@@ -128,7 +128,7 @@ export function validateGameEntry(rows, { firstBloodPlayer, firstBloodTurn, winn
     if (row.killed.length > row.kills) return `${row.player} lists more killed players than their kill total.`;
     totalKills += row.kills;
   }
-  if (totalKills > rows.length - 1) return `This game has ${totalKills} credited kills, but only ${rows.length - 1} eliminations were possible.`;
+  if (totalKills > eliminated.length) return `This game has ${totalKills} credited kills, but only ${eliminated.length} elimination${eliminated.length === 1 ? ' was' : 's were'} possible.`;
   return '';
 }
 
@@ -199,12 +199,50 @@ export async function getGameForEdit(db, id) {
 }
 
 export async function deleteGame(db, id) {
-  if (!await getGame(db, id)) return false;
-  await db.batch([
-    db.prepare('DELETE FROM game_participants WHERE game_id = ?1').bind(id),
-    db.prepare('DELETE FROM games WHERE id = ?1').bind(id),
+  if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(id)) return false;
+  const deletedAt = new Date();
+  const deletionId = crypto.randomUUID();
+  const results = await db.batch([
+    db.prepare(`INSERT OR IGNORE INTO deleted_games
+      (id, deletion_id, deleted_at, expires_at, date, winner, player_count, total_kills, view, raw)
+      SELECT id, ?, ?, ?, date, winner, player_count, total_kills, view, raw FROM games WHERE id = ?`)
+      .bind(deletionId, deletedAt.toISOString(), new Date(deletedAt.getTime() + 90 * 86400000).toISOString(), id),
+    db.prepare(`DELETE FROM game_participants WHERE game_id = ? AND EXISTS
+      (SELECT 1 FROM deleted_games WHERE id = ? AND deletion_id = ?)`).bind(id, id, deletionId),
+    db.prepare(`DELETE FROM games WHERE id = ? AND EXISTS
+      (SELECT 1 FROM deleted_games WHERE id = ? AND deletion_id = ?)`).bind(id, id, deletionId),
   ]);
-  return true;
+  return (results[0].meta?.changes ?? results[0].changes ?? 0) === 1;
+}
+
+export async function listDeletedGames(db) {
+  const { results } = await db.prepare(`SELECT id, deleted_at, expires_at, date, winner
+    FROM deleted_games WHERE expires_at > ? ORDER BY deleted_at DESC`).bind(new Date().toISOString()).all();
+  return { games: results };
+}
+
+export async function restoreDeletedGame(db, id) {
+  if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(id)) return { error: 'Invalid game ID.', status: 400 };
+  const now = new Date().toISOString();
+  const row = await db.prepare('SELECT deletion_id, raw FROM deleted_games WHERE id = ? AND expires_at > ?').bind(id, now).first();
+  if (!row) return { error: 'Deleted game not found or recovery period expired.', status: 404 };
+  const game = buildGameRecord(JSON.parse(row.raw));
+  if (!game || game.id !== id) return { error: 'Deleted game data is invalid.', status: 409 };
+  const token = crypto.randomUUID();
+  const guard = 'EXISTS (SELECT 1 FROM deleted_games WHERE id = ? AND deletion_id = ? AND restore_token = ?)';
+  const results = await db.batch([
+    db.prepare(`UPDATE deleted_games SET restore_token = ? WHERE id = ? AND deletion_id = ? AND expires_at > ?
+      AND NOT EXISTS (SELECT 1 FROM games WHERE id = ?)`).bind(token, id, row.deletion_id, now, id),
+    db.prepare(`INSERT INTO games (id, date, winner, player_count, total_kills, view, raw)
+      SELECT id, date, winner, player_count, total_kills, view, raw FROM deleted_games
+      WHERE id = ? AND deletion_id = ? AND restore_token = ?`)
+      .bind(id, row.deletion_id, token),
+    ...game.rows.map((participant, position) => db.prepare(`INSERT INTO game_participants (game_id, position, player, commander)
+      SELECT ?, ?, ?, ? WHERE ${guard}`).bind(id, position, participant.player, participant.commander, id, row.deletion_id, token)),
+    db.prepare('DELETE FROM deleted_games WHERE id = ? AND deletion_id = ? AND restore_token = ?').bind(id, row.deletion_id, token),
+  ]);
+  if ((results[0].meta?.changes ?? results[0].changes ?? 0) !== 1) return { error: 'Game was restored, expired, or its ID is already in use.', status: 409 };
+  return { ok: true };
 }
 
 export async function saveGame(db, input, { existingId = '', newId = () => crypto.randomUUID(), lookupCard = lookupCardName } = {}) {

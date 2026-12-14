@@ -18,6 +18,35 @@
   let activeAdmin = null;
   let requestsRequest = 0;
   let accountsRequest = 0;
+  const backupSection = document.getElementById('backup-status-section');
+  const backupMessage = document.getElementById('backup-status-message');
+  let backupRequest = 0;
+
+  async function loadBackupStatus() {
+    const requestId = ++backupRequest;
+    if (!backupSection || !backupMessage) return;
+    backupSection.hidden = !activeAdmin;
+    if (!activeAdmin) return;
+    backupMessage.textContent = 'Checking backup status...';
+    try {
+      const response = await fetch('/api/admin/backup-status', { credentials: 'same-origin', cache: 'no-store' });
+      if (!response.ok) throw new Error(`Unable to load backup status (HTTP ${response.status}).`);
+      const body = await response.json();
+      if (requestId !== backupRequest) return;
+      if (!body.configured) {
+        backupMessage.textContent = 'Backup reporting is not configured. Check GitHub Actions for backup status.';
+      } else if (!body.backup) {
+        backupMessage.textContent = 'No successful backup has been reported yet. Check GitHub Actions.';
+      } else {
+        const time = Date.parse(body.backup.completed_at);
+        if (!Number.isFinite(time)) throw new Error('Backup status has an invalid timestamp.');
+        const overdue = Date.now() - time > 48 * 60 * 60 * 1000;
+        backupMessage.textContent = `${overdue ? 'Warning: backup overdue.' : 'Backup reported successfully.'} Last report: ${new Date(time).toLocaleString()}. GitHub run ${body.backup.run_id}.`;
+      }
+    } catch (error) {
+      if (requestId === backupRequest) backupMessage.textContent = error.message || 'Unable to load backup status.';
+    }
+  }
 
   async function resetAccount(account, button) {
     const confirmed = await promptLiveConfirm(
@@ -187,6 +216,10 @@
       'script-load': 'A script failed to load.',
       'style-load': 'A stylesheet failed to load.',
       'resource-load': 'A page resource failed to load.',
+      'storage-quota': 'The browser reported that its storage quota was exceeded.',
+      'storage-blocked': 'The browser blocked access to storage, possibly due to privacy or site settings.',
+      'storage-unavailable': 'The browser reported that local storage is unavailable.',
+      'storage-error': 'A browser storage operation failed for an unclassified reason.',
     };
     if (metadata.reason && explanations[metadata.reason]) return explanations[metadata.reason];
     if (entry.action === 'authentication' && entry.detail.includes('HTTP 401')) return explanations['login-invalid'];
@@ -222,6 +255,15 @@
       if (metadata.status) append(`HTTP status: ${metadata.status}`);
       if (metadata.field) append(`Field: ${metadata.field}`);
       if (metadata.errorType) append(`Error type: ${metadata.errorType}`);
+      if (metadata.operation) append(`Operation: ${metadata.operation}`);
+      const storageItems = {
+        'app-state': 'App state', 'lookup-index': 'Lookup cache', 'power-levels': 'Power levels',
+        'deck-lists': 'Deck lists', 'deck-records': 'Browser decks', records: 'Records',
+        'live-game': 'Live game', 'live-game-undo': 'Live game undo', 'selected-card': 'Selected card preview',
+        'playtest-session': 'Playtest session', 'playtest-decks': 'Playtest browser decks', other: 'Other app storage',
+      };
+      if (metadata.storageItem) append(`Storage item: ${storageItems[metadata.storageItem] || 'Unknown'}`);
+      if (Number.isSafeInteger(metadata.valueLength)) append(`Attempted value: ${metadata.valueLength} characters`);
       const scripts = { playtest: 'playtest/playtest.js', audit: 'audit.js', auth: 'auth.js', 'card-images': 'card-images.js' };
       if (metadata.script && Object.hasOwn(scripts, metadata.script)) {
         append(`Script: ${scripts[metadata.script]}${metadata.line ? `, line ${metadata.line}` : ''}`);
@@ -365,11 +407,13 @@
   get('export-csv').addEventListener('click', () => exportLogs('csv'));
 
   document.getElementById('password-requests-refresh').addEventListener('click', loadRequests);
+  document.getElementById('backup-status-refresh')?.addEventListener('click', loadBackupStatus);
   window.addEventListener('commander:auth', (event) => {
     const user = event.detail?.user || null;
     activeAdmin = user?.isAdmin ? user : null;
     loadAccounts(user);
     loadRequests();
+    loadBackupStatus();
   });
   window.setInterval(() => {
     if (activeAdmin && document.visibilityState === 'visible') loadRequests();

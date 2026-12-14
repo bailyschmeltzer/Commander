@@ -1,5 +1,52 @@
 # Commander Tracker - Code Segmentation Plan
 
+## Backup health reporting
+
+The Admin Logs page shows the last backup upload reported by GitHub Actions and
+warns after 48 hours without a report. A report confirms the upload step completed;
+it does not verify that a backup can be restored. Existing backups predate reporting
+and will not appear until the first successful report.
+
+Before deploying the new Worker, apply `migrations/backup-status.sql` to the
+intended D1 database. Production migration changes data and requires explicit
+authorization. Configure a new random secret of at least 32 characters as the
+Worker secret `BACKUP_STATUS_SECRET`, and add the same value as the GitHub Actions
+secret `BACKUP_STATUS_SECRET`. Do not put the value in source control or chat.
+Set the GitHub Actions variable `D1_BACKUP_REPORT_URL` to the HTTPS production
+Worker URL ending in `/api/backup-status/report`. The workflow sends the report
+only after artifact upload; if reporting fails the job reports a failure even
+though the encrypted artifact may already exist. If the variable is absent,
+backup uploads continue without reporting.
+
+## Deck versions
+
+The deck builder can compare and restore previous saved versions. The latest 25
+previous versions are retained per deck, starting with edits made after this
+feature is deployed; existing history cannot be reconstructed. Restoring keeps
+the current owner and requires the owner or an administrator. The current saved
+deck becomes another history entry; concurrent changes cause a conflict rather
+than being overwritten. Compare shows name and commander/main-deck card counts.
+
+Apply the additive `migrations/deck-history.sql` to the target database before
+deploying. Applying it to production requires explicit authorization. A restore
+from an older backup can remove tables added since that backup; reapply the
+necessary additive migrations before serving the newer Worker.
+
+## Deleted-item recovery
+
+Decks deleted after this feature is deployed are recoverable by their owner or
+an administrator; games are recoverable by an administrator. The Deck Lists
+page lists eligible items for 90 days. Previously deleted items are not included.
+The daily Worker cron normally purges expired snapshots within a day; a missed
+cron run can delay physical deletion, but expired items cannot be restored.
+Existing protections against deleting decks used in games still apply.
+
+Apply `migrations/deleted-recovery.sql`, along with
+`migrations/backup-status.sql` and `migrations/deck-history.sql`, before
+deploying the new Worker. Production changes require explicit authorization.
+After restoring an older database backup, reapply any missing additive migrations
+before serving this Worker.
+
 Deck Builder saves full deck records to the games database, with owner-only
 editing and revision checks. Apply the local schema with `npm run auth:db`, then
 restore backup games and full decks with `npm run games:seed -- --git-ref origin/main`
@@ -15,10 +62,11 @@ longer displays legacy external deck links; existing stored links and backups
 are not deleted.
 The library reads a compact readiness status saved with each deck revision; it
 does not load full deck records for the listing. The status checks card count,
-duplicates, banned cards, stored Commander legality and color identity. Cards
-with missing or negative legality data require review; older records may need
-cards removed and re-added to refresh their legality data. Legality reflects
-stored card data, not a live check.
+duplicates, saved ban flags and color identity. Ban flags in the library reflect
+saved card data and may be outdated. The Deck Builder checks Scryfall's current
+Commander ban list when opened, without changing saved decks. If the check
+fails, it reports that banned cards cannot be verified. Missing or negative
+saved legality metadata alone does not mark a card as banned.
 
 After applying the updated schema to an existing database, run
 `npm run decks:backfill` locally to calculate statuses for existing decks.
@@ -370,6 +418,12 @@ live-game setup, draft, card, and browser form validation reasons where known;
 browser errors identify resource failures or exception types and, for selected
 app scripts, a source line when available. Passwords, request bodies, query
 strings, raw errors, and stack traces are not captured.
+Storage failures include a fixed reason, operation, storage category, safe error
+type, and attempted character count for writes. Raw keys and values are not
+recorded. A quota error can also prevent audit events from being queued on disk;
+keep the page open while they are sent. The Deck Builder keeps its selected-card
+preview in memory rather than repeatedly writing it to browser storage; saved
+decks and browser-only recovery data are unchanged.
 Older events cannot recover details that were never logged.
 
 The game tracker caches player and commander options separately from the local

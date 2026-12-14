@@ -64,6 +64,21 @@
       <!-- Primary page content. -->
       <main>
         <section class="card">
+          <h2>Head-to-head</h2>
+          <p>Compare shared games. Wins are game wins, not simply finishing ahead; draws and wins by other players are shown separately.</p>
+          <label for="head-to-head-type">Compare</label>
+          <select id="head-to-head-type">
+            <option value="player">Players</option>
+            <option value="commander">Commanders</option>
+          </select>
+          <label for="head-to-head-first">First</label>
+          <select id="head-to-head-first"></select>
+          <label for="head-to-head-second">Second</label>
+          <select id="head-to-head-second"></select>
+          <button type="button" id="head-to-head-compare">Compare</button>
+          <p id="head-to-head-result" role="status">Log in to compare shared games.</p>
+        </section>
+        <section class="card">
           <h2>Pod Rankings</h2>
           <p class="rankings-helper-text">Standings use a multiplayer ELO-style rating based on where each player finished against the rest of the table. Volume helps confidence, but strong results matter more than simply playing more often.</p>
           <p class="rankings-helper-text">Draws split placement points, count as games rather than wins, and break win streaks.</p>

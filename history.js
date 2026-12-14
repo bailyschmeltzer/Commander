@@ -264,7 +264,7 @@
   async function deleteGame(button) {
     const game = games.find((entry) => entry.id === button.dataset.gameId);
     if (!game) return;
-    const confirmed = await promptLiveConfirm(`Delete the ${game.date} ${game.result === 'draw' ? 'drawn game' : `game won by ${game.winner || 'unknown'}`}? This cannot be undone.`, {
+    const confirmed = await promptLiveConfirm(`Delete the ${game.date} ${game.result === 'draw' ? 'drawn game' : `game won by ${game.winner || 'unknown'}`}? An administrator can restore it from Deck Lists for 90 days.`, {
       title: 'Delete game?', confirmLabel: 'Delete game',
     });
     if (!confirmed) return;

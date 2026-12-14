@@ -34,6 +34,22 @@ test('browser error details show the safe error type and source location', () =>
   ]);
 });
 
+test('storage error details identify operation and category without raw data', () => {
+  const explanation = source.match(/^  function failureExplanation\(entry\) \{[\s\S]*?^  \}/m);
+  const details = source.match(/^  function renderDetails\(entry\) \{[\s\S]*?^  \}/m);
+  const context = vm.createContext({
+    document: { createElement: () => ({ children: [], appendChild(child) { this.children.push(child); } }) },
+  });
+  vm.runInContext(`${explanation[0]}\n${details[0]}`, context);
+  const result = context.renderDetails({
+    result: 'failed', metadata: { reason: 'storage-quota', operation: 'write', storageItem: 'selected-card', errorType: 'QuotaExceededError', valueLength: 13 },
+  });
+  assert.deepEqual(result.children.map((child) => child.textContent), [
+    'Show details', 'The browser reported that its storage quota was exceeded.',
+    'Error type: QuotaExceededError', 'Operation: write', 'Storage item: Selected card preview', 'Attempted value: 13 characters',
+  ]);
+});
+
 test('CSV export includes detailed metadata and protects spreadsheet cells', async () => {
   class Element {
     constructor() {

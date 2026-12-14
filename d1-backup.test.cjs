@@ -25,6 +25,21 @@ function success(result) {
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
 }
 
+test('backup reporting requires an HTTPS endpoint, secret and successful response', async () => {
+  const { reportBackup } = require('./scripts/report-d1-backup.cjs');
+  const args = { url: 'https://example.test/api/backup-status/report', secret: 'x'.repeat(32), runId: '123' };
+  let sent;
+  await reportBackup(args, async (url, options) => {
+    sent = { url: url.href, ...options };
+    return { ok: true };
+  });
+  assert.equal(sent.url, args.url);
+  assert.equal(sent.redirect, 'error');
+  assert.deepEqual(JSON.parse(sent.body), { runId: '123' });
+  await assert.rejects(() => reportBackup({ ...args, url: 'http://example.test/api/backup-status/report' }), /HTTPS/);
+  await assert.rejects(() => reportBackup(args, async () => ({ ok: false, status: 503 })), /HTTP 503/);
+});
+
 test('authenticated backup round trip rejects wrong keys and tampering', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'commander-d1-test-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

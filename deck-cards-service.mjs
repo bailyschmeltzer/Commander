@@ -30,6 +30,26 @@ function quoted(value) {
   return text(value).slice(0, 200).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
+export async function fetchCommanderBanList(fetchImpl = fetch) {
+  const names = new Set();
+  for (let page = 1; page <= 20; page += 1) {
+    if (page > 1) await new Promise((resolve) => setTimeout(resolve, 500));
+    const result = await scryfallJson(fetchImpl, search('banned:commander', { unique: 'cards', page: String(page) }));
+    if (!Array.isArray(result?.data) || !result.data.length || typeof result.has_more !== 'boolean'
+      || result.data.some((card) => !text(card.name) || card.legalities?.commander !== 'banned')) {
+      throw new ScryfallError('Scryfall returned an invalid Commander ban list.');
+    }
+    for (const card of result.data) {
+      names.add(text(card.name));
+      for (const face of Array.isArray(card.card_faces) ? card.card_faces : []) {
+        if (text(face.name)) names.add(text(face.name));
+      }
+    }
+    if (!result.has_more) return { names: [...names] };
+  }
+  throw new ScryfallError('Scryfall Commander ban list exceeds the page limit.');
+}
+
 export async function fetchDeckCard(name, { token = false } = {}, fetchImpl = fetch) {
   const query = text(name).slice(0, 200);
   if (!query) return { card: null };

@@ -125,31 +125,32 @@ function readLocalStorageValue(key) {
 
   try {
     if (typeof globalThis === 'undefined' || !globalThis.localStorage) {
-      return null;
+      throw Object.assign(new Error('localStorage unavailable'), { name: 'NotSupportedError' });
     }
 
     const value = globalThis.localStorage.getItem(key);
     return value === null ? null : value;
   } catch (error) {
-    storageErrorMessage = `Storage is unavailable: ${error.message}`;
-    showStorageError();
+    showStorageError('read', key, error);
     return null;
   }
 }
 
 function writeLocalStorageValue(key, value) {
   storageErrorMessage = '';
+  let valueLength;
 
   try {
     if (typeof globalThis === 'undefined' || !globalThis.localStorage) {
-      throw new Error('localStorage is unavailable');
+      throw Object.assign(new Error('localStorage unavailable'), { name: 'NotSupportedError' });
     }
 
-    globalThis.localStorage.setItem(key, String(value));
+    const text = String(value);
+    valueLength = text.length;
+    globalThis.localStorage.setItem(key, text);
     return true;
   } catch (error) {
-    storageErrorMessage = `Couldn’t save to storage: ${error.message}`;
-    showStorageError();
+    showStorageError('write', key, error, valueLength);
     return false;
   }
 }
@@ -159,20 +160,42 @@ function removeLocalStorageValue(key) {
 
   try {
     if (typeof globalThis === 'undefined' || !globalThis.localStorage) {
-      return true;
+      throw Object.assign(new Error('localStorage unavailable'), { name: 'NotSupportedError' });
     }
 
     globalThis.localStorage.removeItem(key);
     return true;
   } catch (error) {
-    storageErrorMessage = `Couldn’t clear storage: ${error.message}`;
-    showStorageError();
+    showStorageError('remove', key, error);
     return false;
   }
 }
 
-function showStorageError() {
-  globalThis.CommanderAudit?.failure('storage');
+function showStorageError(operation, key, error, valueLength) {
+  const name = typeof error?.name === 'string' ? error.name : '';
+  const quota = name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED'
+    || error?.code === 22 || error?.code === 1014;
+  const blocked = name === 'SecurityError' || name === 'NotAllowedError';
+  const unavailable = name === 'NotSupportedError' || name === 'InvalidStateError';
+  const reason = quota ? 'storage-quota' : blocked ? 'storage-blocked'
+    : unavailable ? 'storage-unavailable' : 'storage-error';
+  const types = ['QuotaExceededError', 'SecurityError', 'NotAllowedError', 'NotSupportedError', 'InvalidStateError'];
+  const errorType = quota ? 'QuotaExceededError' : types.includes(name) ? name : 'Unknown';
+  const items = {
+    commanderTrackerGames: 'app-state', commanderTrackerLookupIndex: 'lookup-index',
+    commanderExpectedPowerLevels: 'power-levels', commanderDeckLists: 'deck-lists',
+    commanderDeckRecords: 'deck-records', commanderTrackerRecords: 'records',
+    commanderTrackerActiveGame: 'live-game', commanderTrackerActiveGameUndo: 'live-game-undo',
+    deckBuilderSelectedCardDraft: 'selected-card',
+  };
+  const storageItem = Object.hasOwn(items, key) ? items[key] : 'other';
+  const metadata = { reason, operation, storageItem, errorType };
+  if (Number.isSafeInteger(valueLength) && valueLength >= 0 && valueLength <= 100000000) metadata.valueLength = valueLength;
+  storageErrorMessage = quota ? 'Browser storage is full. Browser-only changes may not be saved.'
+    : blocked ? 'Browser storage is blocked. Check this site’s browser privacy settings.'
+      : unavailable ? 'Browser storage is unavailable. Browser-only changes may not be saved.'
+        : 'A browser storage operation failed. Browser-only changes may not be saved.';
+  globalThis.CommanderAudit?.failure('storage', metadata);
   if (storageStatus) {
     storageStatus.textContent = storageErrorMessage;
     storageStatus.hidden = false;
@@ -928,7 +951,6 @@ function flushStateForPageExit({ force = false } = {}) {
   pageExitFlushStamp = now;
 
   flushQueuedDeckPersist({ force: true });
-  persistLocalState(appState);
   saveTrackerLookupCache();
 }
 

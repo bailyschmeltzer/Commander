@@ -8,11 +8,15 @@
   const rotationFilter = document.getElementById('deck-library-rotation-filter');
   const clearFiltersButton = document.getElementById('deck-library-player-filter-clear');
   const tableBody = document.getElementById('deck-library-body');
+  const recoveryRefresh = document.getElementById('recovery-refresh');
+  const recoveryStatus = document.getElementById('recovery-status');
+  const recoveryList = document.getElementById('recovery-list');
   const columns = 7;
 
   let user;
   let decks = null;
   let requestId = 0;
+  let recoveryRequestId = 0;
   let applyDefaultOwner = false;
   const linkedCommander = new URLSearchParams(window.location.search).get('commander') || '';
   if (commanderFilter) commanderFilter.value = linkedCommander;
@@ -22,6 +26,59 @@
     createButton.title = 'Log in to create a deck.';
   }
   if (importLocalButton) importLocalButton.disabled = true;
+
+  async function loadRecovery() {
+    if (!recoveryList || !recoveryStatus) return;
+    const request = ++recoveryRequestId;
+    recoveryList.replaceChildren();
+    if (!user) {
+      recoveryStatus.textContent = 'Log in to view recoverable items.';
+      return;
+    }
+    recoveryStatus.textContent = 'Loading deleted items...';
+    try {
+      const response = await fetch('/api/recovery', { credentials: 'same-origin', cache: 'no-store' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Unable to load deleted items.');
+      if (request !== recoveryRequestId) return;
+      const entries = [
+        ...data.decks.map((deck) => ({ type: 'deck', id: deck.id, label: `${deck.name} (${deck.owner_user_id})`, expires: deck.expires_at })),
+        ...data.games.map((game) => ({ type: 'game', id: game.id, label: `${game.date}, winner: ${game.winner || 'draw'}`, expires: game.expires_at })),
+      ];
+      recoveryStatus.textContent = entries.length ? `${entries.length} recoverable item(s).` : 'No recoverable items.';
+      for (const entry of entries) {
+        const row = document.createElement('div');
+        const label = document.createElement('span');
+        label.textContent = `${entry.type === 'game' ? 'Game' : 'Deck'}: ${entry.label} — expires ${new Date(entry.expires).toLocaleString()} `;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'secondary-button';
+        button.textContent = 'Restore';
+        button.addEventListener('click', async () => {
+          const confirmed = await promptLiveConfirm(`Restore ${entry.type} "${entry.label}"?`, { title: 'Restore deleted item', confirmLabel: 'Restore' });
+          if (!confirmed) return;
+          button.disabled = true;
+          try {
+            const result = await fetch('/api/recovery', {
+              method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ type: entry.type, id: entry.id }),
+            });
+            const body = await result.json();
+            if (!result.ok) throw new Error(body.error || 'Restore failed.');
+            await loadRecovery();
+            if (entry.type === 'deck') await load();
+          } catch (error) {
+            recoveryStatus.textContent = error.message || 'Restore failed.';
+            button.disabled = false;
+          }
+        });
+        row.append(label, button);
+        recoveryList.appendChild(row);
+      }
+    } catch (error) {
+      if (request === recoveryRequestId) recoveryStatus.textContent = error.message || 'Unable to load deleted items.';
+    }
+  }
 
   function esc(value) {
     return String(value ?? '')
@@ -112,7 +169,7 @@
         <td data-label="Commander">${deck.commander ? buildCommanderTextHtml(deck.commander.name, { colorIdentity: deck.commander.colorIdentity }) : '—'}${deck.secondCommanderName ? ` / ${buildCommanderTextHtml(deck.secondCommanderName)}` : ''}</td>
         <td data-label="Power Level">${esc(power)}</td>
         <td data-label="Avg Points/Game">${deck.commander ? formatPointsPerGame(deck.pointsPerGame ?? 0) : '—'}</td>
-        <td data-label="Status">${esc(deck.status)}${deck.bannedCount ? `<div class="deck-library-warning-text">${deck.bannedCount} banned</div>` : ''}</td>
+        <td data-label="Status">${esc(deck.status === 'Banned cards found' ? 'Saved ban flag — verify in Deck Builder' : deck.status)}${deck.bannedCount ? `<div class="deck-library-warning-text">${deck.bannedCount} saved ban flag(s)</div>` : ''}</td>
         <td data-label="Actions"><a class="secondary-button deck-library-open" href="${esc(getDeckBuilderHref(deck.id))}">Open</a></td>
       </tr>`;
     }).join('');
@@ -225,11 +282,15 @@
     if (rotationFilter) rotationFilter.value = 'all';
     render();
   });
+  recoveryRefresh?.addEventListener('click', () => { void loadRecovery(); });
 
   window.addEventListener('commander:auth', (event) => {
     const next = event.detail?.user || null;
     if ((next?.username || null) === (user?.username || null) && user !== undefined) return;
     user = next;
+    recoveryRequestId += 1;
+    if (recoveryList) recoveryList.replaceChildren();
+    if (recoveryStatus) recoveryStatus.textContent = user ? 'Load deleted items to view available recovery.' : 'Log in to view recoverable items.';
     if (createButton) {
       createButton.disabled = !user;
       createButton.title = user ? '' : 'Log in to create a deck.';

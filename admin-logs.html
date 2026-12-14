@@ -61,6 +61,13 @@
       </header>
       <!-- Primary page content. -->
       <main>
+        <section id="backup-status-section" class="card" hidden>
+          <div class="history-controls">
+            <h2>Backup health</h2>
+            <button type="button" id="backup-status-refresh" class="secondary-button">Refresh status</button>
+          </div>
+          <p id="backup-status-message" role="status"></p>
+        </section>
         <section id="password-requests-section" class="card" hidden>
           <div class="history-controls">
             <h2>Password Reset Requests</h2>

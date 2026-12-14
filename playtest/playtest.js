@@ -15,12 +15,17 @@
   const drawSevenButton = document.getElementById('playtest-draw-7');
   const openingHandButton = document.getElementById('playtest-opening-hand');
   const mulliganButton = document.getElementById('playtest-mulligan');
+  const oddsTypeInput = document.getElementById('playtest-odds-type');
+  const oddsMinimumInput = document.getElementById('playtest-odds-minimum');
+  const oddsCalculateButton = document.getElementById('playtest-odds-calculate');
+  const oddsResult = document.getElementById('playtest-odds-result');
   const undoButton = document.getElementById('playtest-undo');
   const untapAllButton = document.getElementById('playtest-untap-all');
   const touchMoveModeInput = document.getElementById('playtest-touch-move-mode');
   const mulliganStatusEl = document.getElementById('playtest-mulligan-status');
   const resetSessionButton = document.getElementById('playtest-reset-session');
   const statusEl = document.getElementById('playtest-status');
+  const storageWarningEl = document.getElementById('playtest-storage-warning');
   const exportSessionButton = document.getElementById('playtest-export-session');
   const copySessionButton = document.getElementById('playtest-copy-session');
   const importSessionButton = document.getElementById('playtest-import-session');
@@ -149,7 +154,12 @@
   let serverDecks = [];
   let catalogRequestId = 0;
   let deckLoadRequestId = 0;
+  let oddsRequestId = 0;
   let libraryAbilityInFlight = false;
+  let sessionLoadFailed = false;
+  let sessionUnsaved = false;
+  let sessionStorageWarning = '';
+  let catalogStorageWarning = '';
 
   function makeId() {
     return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
@@ -251,22 +261,90 @@
     });
   }
 
+  function renderStorageWarning() {
+    const unsaved = sessionUnsaved ? 'Session changes are only in memory. Export the session before leaving.' : '';
+    storageWarningEl.textContent = [sessionStorageWarning, catalogStorageWarning, unsaved].filter(Boolean).join(' ');
+    storageWarningEl.hidden = !storageWarningEl.textContent;
+  }
+
+  function reportStorageFailure(item, operation, error, valueLength) {
+    const name = typeof error?.name === 'string' ? error.name : '';
+    const quota = name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED'
+      || error?.code === 22 || error?.code === 1014;
+    const blocked = name === 'SecurityError' || name === 'NotAllowedError';
+    const unavailable = name === 'NotSupportedError' || name === 'InvalidStateError';
+    const reason = quota ? 'storage-quota' : blocked ? 'storage-blocked'
+      : unavailable ? 'storage-unavailable' : 'storage-error';
+    const types = ['QuotaExceededError', 'SecurityError', 'NotAllowedError', 'NotSupportedError', 'InvalidStateError'];
+    const metadata = { reason, operation, storageItem: item,
+      errorType: quota ? 'QuotaExceededError' : types.includes(name) ? name : 'Unknown' };
+    if (Number.isSafeInteger(valueLength) && valueLength >= 0 && valueLength <= 100000000) metadata.valueLength = valueLength;
+    window.CommanderAudit?.failure('storage', metadata);
+    const explanation = quota ? 'Browser storage is full.' : blocked ? 'Browser storage is blocked.' : 'Browser storage is unavailable.';
+    if (item === 'playtest-decks') {
+      catalogStorageWarning = `${explanation} Browser decks could not be read; server decks may still be available.`;
+    } else if (operation === 'read') {
+      sessionStorageWarning = `${explanation} The saved session could not be read and will not be overwritten. Reload after restoring storage access.`;
+    } else if (operation === 'remove') {
+      sessionStorageWarning = `${explanation} The saved session could not be cleared; the current session was not reset.`;
+    } else {
+      sessionStorageWarning = explanation;
+    }
+    renderStorageWarning();
+  }
+
   function saveSession() {
-    localStorage.setItem(PLAYTEST_SESSION_STORAGE_KEY, JSON.stringify(getRuntimeSnapshot()));
+    if (sessionLoadFailed) {
+      sessionUnsaved = true;
+      renderStorageWarning();
+      return false;
+    }
+    const snapshot = JSON.stringify(getRuntimeSnapshot());
+    try {
+      localStorage.setItem(PLAYTEST_SESSION_STORAGE_KEY, snapshot);
+    } catch (error) {
+      sessionUnsaved = true;
+      reportStorageFailure('playtest-session', 'write', error, snapshot.length);
+      return false;
+    }
+    sessionUnsaved = false;
+    sessionStorageWarning = '';
+    renderStorageWarning();
+    return true;
   }
 
   function clearSession() {
-    localStorage.removeItem(PLAYTEST_SESSION_STORAGE_KEY);
+    try {
+      localStorage.removeItem(PLAYTEST_SESSION_STORAGE_KEY);
+    } catch (error) {
+      reportStorageFailure('playtest-session', 'remove', error);
+      return false;
+    }
+    sessionLoadFailed = false;
+    sessionUnsaved = false;
+    sessionStorageWarning = '';
+    renderStorageWarning();
+    return true;
   }
 
   function loadSession() {
-    const raw = localStorage.getItem(PLAYTEST_SESSION_STORAGE_KEY);
+    let raw;
+    try {
+      raw = localStorage.getItem(PLAYTEST_SESSION_STORAGE_KEY);
+    } catch (error) {
+      sessionLoadFailed = true;
+      reportStorageFailure('playtest-session', 'read', error);
+      return false;
+    }
     if (!raw) {
       return false;
     }
 
     const data = parseJsonSafe(raw, null);
-    if (!data || typeof data !== 'object' || !data.zones) {
+    if (!data || typeof data !== 'object' || !data.zones || typeof data.zones !== 'object' || Array.isArray(data.zones)) {
+      sessionLoadFailed = true;
+      sessionStorageWarning = 'The saved playtest session is invalid and will not be overwritten. Export the current session before leaving.';
+      renderStorageWarning();
       return false;
     }
 
@@ -407,19 +485,26 @@
       }
     };
 
-    addDecks(parseJsonSafe(localStorage.getItem(DECKS_STORAGE_KEY) || '[]', []));
-    addDecks(parseJsonSafe(localStorage.getItem('commanderTrackerGames') || '{}', {}));
+    try {
+      addDecks(parseJsonSafe(localStorage.getItem(DECKS_STORAGE_KEY) || '[]', []));
+      addDecks(parseJsonSafe(localStorage.getItem('commanderTrackerGames') || '{}', {}));
 
-    // Cloud/bootstrap payloads may be persisted under a different app key.
-    for (let index = 0; index < localStorage.length; index += 1) {
-      const key = localStorage.key(index) || '';
-      if (!/deck|state|cloud|sync/i.test(key)) {
-        continue;
+      // Cloud/bootstrap payloads may be persisted under a different app key.
+      for (let index = 0; index < localStorage.length; index += 1) {
+        const key = localStorage.key(index) || '';
+        if (!/deck|state|cloud|sync/i.test(key)) {
+          continue;
+        }
+        addDecks(parseJsonSafe(localStorage.getItem(key) || '', null));
       }
-      addDecks(parseJsonSafe(localStorage.getItem(key) || '', null));
+    } catch (error) {
+      reportStorageFailure('playtest-decks', 'read', error);
+      return;
     }
 
     browserDecks = mergedDecks.map(normalizeDeckRecord).filter(Boolean);
+    catalogStorageWarning = '';
+    renderStorageWarning();
   }
 
   function updateDeckCatalog() {
@@ -441,13 +526,14 @@
 
   async function refreshDeckCatalog() {
     const requestId = ++catalogRequestId;
+    invalidateOpeningHandOdds();
     const selected = deckSelect.value || state.deckId;
     loadDeckCatalog();
     serverDecks = [];
     updateDeckCatalog();
     renderDeckOptions();
     if (!user) {
-      deckStatusEl.textContent = 'Log in to see server decks. Browser decks and this playtest session remain on this device.';
+      deckStatusEl.textContent = 'Log in to see server decks. Playtest sessions use browser storage.';
       return;
     }
     deckStatusEl.textContent = 'Loading server decks...';
@@ -459,14 +545,18 @@
         throw new Error(payload?.error || 'Deck service returned an invalid response.');
       }
       serverDecks = payload.decks;
+      invalidateOpeningHandOdds();
       updateDeckCatalog();
       renderDeckOptions(selected);
       deckStatusEl.textContent = serverDecks.length
-        ? 'Server decks are up to date. Playtest sessions are saved on this device.'
-        : 'No server decks found. Playtest sessions are saved on this device.';
+        ? 'Server decks are up to date. Playtest sessions use browser storage.'
+        : 'No server decks found. Playtest sessions use browser storage.';
     } catch (error) {
       if (requestId !== catalogRequestId) return;
-      deckStatusEl.textContent = `${error instanceof TypeError ? 'Unable to reach the deck service.' : error.message} Browser decks and the current session remain available.`;
+      const fallback = catalogStorageWarning
+        ? 'Browser decks are unavailable; the current session remains in memory.'
+        : 'Browser decks and the current session remain available.';
+      deckStatusEl.textContent = `${error instanceof TypeError ? 'Unable to reach the deck service.' : error.message} ${fallback}`;
     }
   }
 
@@ -503,6 +593,7 @@
       for (let i = 0; i < Math.max(1, card.count); i += 1) {
         cards.push(makeCardInstance(card, 'library', { isCommanderCard: false }));
       }
+
     });
 
     if (deck.commander) {
@@ -514,6 +605,68 @@
     }
 
     return cards;
+  }
+
+  function openingHandProbability(total, matches, minimum, handSize) {
+    let probabilities = [1];
+    for (let drawn = 0; drawn < handSize; drawn += 1) {
+      const next = Array(drawn + 2).fill(0);
+      for (let hits = 0; hits < probabilities.length; hits += 1) {
+        const remaining = total - drawn;
+        next[hits] += probabilities[hits] * (total - matches - (drawn - hits)) / remaining;
+        next[hits + 1] += probabilities[hits] * (matches - hits) / remaining;
+      }
+      probabilities = next;
+    }
+    return probabilities.slice(minimum).reduce((sum, probability) => sum + probability, 0);
+  }
+
+  function invalidateOpeningHandOdds() {
+    oddsRequestId += 1;
+    oddsCalculateButton.disabled = false;
+    oddsResult.textContent = 'Inputs changed; calculate again.';
+  }
+
+  async function calculateOpeningHandOdds() {
+    const entry = state.deckCatalog.find((candidate) => candidate.id === deckSelect.value);
+    const query = oddsTypeInput.value.trim().toLowerCase();
+    const minimum = Number(oddsMinimumInput.value);
+    if (!entry || !query || !Number.isInteger(minimum) || minimum < 1 || minimum > 7) {
+      oddsResult.textContent = 'Select a deck, enter a card type or name, and choose a minimum from 1 to 7.';
+      return;
+    }
+    const requestId = ++oddsRequestId;
+    oddsCalculateButton.disabled = true;
+    oddsResult.textContent = 'Calculating...';
+    try {
+      let deck = entry;
+      if (entry.source === 'server') {
+        const response = await fetch(`/api/decks/detail?id=${encodeURIComponent(entry.id)}`, {
+          cache: 'no-store', credentials: 'same-origin',
+        });
+        const payload = await response.json();
+        if (requestId !== oddsRequestId) return;
+        if (!response.ok) throw new Error(payload?.error || 'Unable to load this deck.');
+        deck = normalizeDeckRecord(payload?.deck);
+        if (!deck || deck.id !== entry.id) throw new Error('The deck record is empty or invalid.');
+      }
+      const cards = deck.cards;
+      const missingTypes = cards.some((card) => !card.typeLine);
+      const total = cards.reduce((sum, card) => sum + Math.ceil(Math.max(1, card.count)), 0);
+      if (total < 7) throw new Error('The selected deck needs at least seven non-commander cards.');
+      const matches = cards.reduce((sum, card) => {
+        const frontType = String(card.cardFaces?.[0]?.typeLine || card.typeLine || '').split(' // ')[0];
+        return sum + (frontType.toLowerCase().includes(query) || card.name.toLowerCase().includes(query)
+          ? Math.ceil(Math.max(1, card.count)) : 0);
+      }, 0);
+      const probability = openingHandProbability(total, matches, minimum, 7);
+      oddsResult.textContent = `${entry.name}: ${(probability * 100).toFixed(1)}% chance of at least ${minimum}; ${matches} matching cards in ${total}.${missingTypes ? ' Some cards lack type information; type matches may be incomplete.' : ''}`;
+    } catch (error) {
+      if (requestId !== oddsRequestId) return;
+      oddsResult.textContent = error instanceof TypeError ? 'Unable to reach the deck service.' : error.message;
+    } finally {
+      if (requestId === oddsRequestId) oddsCalculateButton.disabled = false;
+    }
   }
 
   function makeCardInstance(base, zone, options) {
@@ -2190,9 +2343,13 @@
     });
     deckSelect.addEventListener('change', () => {
       deckLoadRequestId += 1;
+      invalidateOpeningHandOdds();
       setStatus('Choose a deck and click Load.');
     });
     refreshDecksButton.addEventListener('click', () => { void refreshDeckCatalog(); });
+    oddsCalculateButton.addEventListener('click', () => { void calculateOpeningHandOdds(); });
+    oddsTypeInput.addEventListener('input', invalidateOpeningHandOdds);
+    oddsMinimumInput.addEventListener('input', invalidateOpeningHandOdds);
 
     shuffleButton.addEventListener('click', () => {
       commitMutation(() => {
@@ -2229,7 +2386,7 @@
         return;
       }
 
-      clearSession();
+      if (!clearSession()) return;
       history.undo = [];
       history.redo = [];
       applyRuntimeSnapshot({
@@ -2443,6 +2600,11 @@
     window.addEventListener('resize', () => {
       drawBattlefieldCanvas();
       renderBattlefield();
+    });
+    window.addEventListener('beforeunload', (event) => {
+      if (!sessionUnsaved) return;
+      event.preventDefault();
+      event.returnValue = '';
     });
   }
 
