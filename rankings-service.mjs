@@ -472,14 +472,22 @@ export function computeHeadToHead(rawGames, type, first, second) {
   const secondKey = comparisonKey(type, second);
   if (!['player', 'commander'].includes(type) || !firstKey || !secondKey || firstKey === secondKey
     || first.length > 150 || second.length > 150) return null;
-  const result = { games: 0, firstWins: 0, secondWins: 0, otherWins: 0, draws: 0 };
+  const result = { games: 0, firstWins: 0, secondWins: 0, otherWins: 0, draws: 0, firstKills: 0, secondKills: 0 };
   for (const raw of rawGames) {
     const game = buildGameRecord(raw);
     if (!game) continue;
     const keyOf = (row) => comparisonKey(type, row[type]);
-    if (!game.rows.some((row) => keyOf(row) === firstKey)
-      || !game.rows.some((row) => keyOf(row) === secondKey)) continue;
+    const firstRows = game.rows.filter((row) => keyOf(row) === firstKey);
+    const secondRows = game.rows.filter((row) => keyOf(row) === secondKey);
+    if (!firstRows.length || !secondRows.length) continue;
     result.games += 1;
+    const countKills = (attackers, defenders) => {
+      const targets = new Set(defenders.map((row) => comparisonKey('player', row.player)).filter(Boolean));
+      return attackers.reduce((sum, row) => sum + new Set(row.killed
+        .map((name) => comparisonKey('player', name)).filter((name) => targets.has(name))).size, 0);
+    };
+    result.firstKills += countKills(firstRows, secondRows);
+    result.secondKills += countKills(secondRows, firstRows);
     if (game.view.result === 'draw') {
       result.draws += 1;
       continue;

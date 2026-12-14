@@ -48,6 +48,24 @@ test('player stats applies mobile labels after loading rows', async () => {
   assert.equal(labeled, 1);
 });
 
+test('head-to-head displays recorded kills in both directions', async () => {
+  const rankings = fs.readFileSync(`${__dirname}\\rankings.js`, 'utf8');
+  const definition = rankings.match(/^  async function compareHeadToHead\(\) \{[\s\S]*?^  \}/m);
+  assert.ok(definition);
+  const context = vm.createContext({
+    URLSearchParams, comparisonRequestId: 0,
+    comparisonFirst: { value: 'Alex' }, comparisonSecond: { value: 'Blair' },
+    comparisonType: { value: 'player' }, comparisonResult: {},
+    fetch: async () => ({ ok: true, json: async () => ({
+      games: 4, firstWins: 2, secondWins: 1, otherWins: 1, draws: 0, firstKills: 3, secondKills: 1,
+    }) }),
+  });
+  vm.runInContext(definition[0], context);
+  await context.compareHeadToHead();
+  assert.match(context.comparisonResult.textContent, /Recorded kills: Alex → Blair: 3; Blair → Alex: 1/);
+  assert.match(context.comparisonResult.textContent, /Alex won 2 \(50\.0%\)/);
+});
+
 test('conflicting game edits keep the form and submit the loaded revision', async () => {
   const listeners = {};
   const submit = { disabled: false, textContent: '' };
