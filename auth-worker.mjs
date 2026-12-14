@@ -1,16 +1,17 @@
 import { insertAuditEvents, listAuditEvents, recordServerFailure, recordServerSuccess, validateClientEvents } from './audit-service.mjs';
 import { listGameOptions, listGames } from './games-service.mjs';
-import { deleteGame, getGameForEdit, saveGame } from './game-entry-service.mjs';
+import { deleteGame, getGameForEdit, listDeletedGames, restoreDeletedGame, saveGame } from './game-entry-service.mjs';
 import { listPlayerStats } from './stats-service.mjs';
 import { listDecks } from './decks-service.mjs';
-import { deleteDeck, readDeck, saveDeck, transferDeck } from './deck-storage-service.mjs';
-import { fetchDeckArts, fetchDeckCard, fetchDeckCollection, searchDeckRecommendations, searchDeckTokens } from './deck-cards-service.mjs';
+import { deleteDeck, listDeckHistory, listDeletedDecks, readDeck, readDeckHistory, restoreDeckHistory, restoreDeletedDeck, saveDeck, transferDeck } from './deck-storage-service.mjs';
+import { fetchCommanderBanList, fetchDeckArts, fetchDeckCard, fetchDeckCollection, searchDeckRecommendations, searchDeckTokens } from './deck-cards-service.mjs';
 import { ScryfallError, autocompleteCardNames, fetchCardRulings, fetchCommanderSelection, fetchKeywordCatalog, fetchKeywordReminder } from './commanders-service.mjs';
-import { listCommanderStats, listRankings, setCommanderPower } from './rankings-service.mjs';
+import { listCommanderStats, listHeadToHead, listRankings, setCommanderPower } from './rankings-service.mjs';
 import { createCustomRecord, listRecords, saveRecord } from './records-service.mjs';
 import { deleteDraftResult, fetchDraftSets, listDraftResults, saveDraftResult } from './drafts-service.mjs';
 import { finishLiveGame, readLiveGame, validateLiveCommanders, writeLiveGame } from './live-game-service.mjs';
 import { listAuthPlayers, registerGamePlayers } from './auth-players-service.mjs';
+import { purgeExpiredRecovery } from './recovery-service.mjs';
 
 const SESSION_COOKIE = 'commander_identity';
 const SESSION_SECONDS = 2147483647;
@@ -290,7 +291,7 @@ async function handleRequest(request, env, context) {
     const isAuthPath = ['/api/auth/session', '/api/auth/login', '/api/auth/logout', '/api/auth/password', '/api/auth/password-reset-request', '/api/admin/reset-password', '/api/admin/password-reset-requests'].includes(url.pathname);
     const isAuditWrite = url.pathname === '/api/audit/events';
     const isAuditRead = url.pathname === '/api/admin/audit';
-    const isGameRead = ['/api/games', '/api/games/options', '/api/stats/players', '/api/stats/rankings', '/api/stats/commanders', '/api/decks', '/api/games/detail'].includes(url.pathname);
+    const isGameRead = ['/api/games', '/api/games/options', '/api/stats/players', '/api/stats/rankings', '/api/stats/head-to-head', '/api/stats/commanders', '/api/decks', '/api/games/detail'].includes(url.pathname);
     const isGameWrite = url.pathname === '/api/games' && (request.method === 'POST' || request.method === 'PUT' || request.method === 'DELETE');
     const isPowerWrite = url.pathname === '/api/commanders/power';
     const isCardLookup = ['/api/commanders', '/api/keywords', '/api/keywords/reminder', '/api/commander-image', '/api/cards/autocomplete', '/api/cards/rulings'].includes(url.pathname);
@@ -298,10 +299,35 @@ async function handleRequest(request, env, context) {
     const isDrafts = url.pathname === '/api/drafts' || url.pathname === '/api/drafts/sets';
     const isLiveGame = ['/api/live-game', '/api/live-game/validate', '/api/live-game/finish'].includes(url.pathname);
     const isDeckDetail = url.pathname === '/api/decks/detail';
+    const isDeckHistory = url.pathname === '/api/decks/history';
     const isDeckOwners = url.pathname === '/api/decks/owners';
     const isDeckCards = url.pathname === '/api/deck-cards';
-    if (!isAdminPage && !isAuthPath && !isAuditWrite && !isAuditRead && !isGameRead && !isGameWrite && !isPowerWrite && !isCardLookup && !isRecords && !isDrafts && !isLiveGame && !isDeckDetail && !isDeckOwners && !isDeckCards) return env.ASSETS.fetch(request);
+    const isBackupStatus = url.pathname === '/api/admin/backup-status' || url.pathname === '/api/backup-status/report';
+    const isRecovery = url.pathname === '/api/recovery';
+    if (!isAdminPage && !isAuthPath && !isAuditWrite && !isAuditRead && !isGameRead && !isGameWrite && !isPowerWrite && !isCardLookup && !isRecords && !isDrafts && !isLiveGame && !isDeckDetail && !isDeckHistory && !isDeckOwners && !isDeckCards && !isBackupStatus && !isRecovery) return env.ASSETS.fetch(request);
     try {
+      if (url.pathname === '/api/backup-status/report') {
+        if (request.method !== 'POST') return json({ error: 'Method not allowed.' }, 405, { Allow: 'POST' });
+        if (typeof env.BACKUP_STATUS_SECRET !== 'string' || env.BACKUP_STATUS_SECRET.length < 32) {
+          return json({ error: 'Backup reporting is not configured.' }, 503);
+        }
+        const authorization = request.headers.get('Authorization') || '';
+        if (authorization.length > 1024) return json({ error: 'Invalid backup reporting credential.' }, 403);
+        const provided = authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
+        const key = await signingKey(env.BACKUP_STATUS_SECRET);
+        const signature = await crypto.subtle.sign('HMAC', key, encoder.encode('backup-status'));
+        const suppliedKey = await signingKey(provided || 'invalid');
+        if (!await crypto.subtle.verify('HMAC', suppliedKey, signature, encoder.encode('backup-status'))) {
+          return json({ error: 'Invalid backup reporting credential.' }, 403);
+        }
+        if (!(request.headers.get('Content-Type') || '').toLowerCase().startsWith('application/json')) return json({ error: 'Expected JSON.' }, 415);
+        const body = await readJsonBody(request, 1024);
+        if (typeof body?.runId !== 'string' || !/^[0-9]{1,30}$/.test(body.runId)) return json({ error: 'Invalid backup run ID.' }, 400);
+        await env.GAMES_DB.prepare(`INSERT INTO backup_status (id, completed_at, run_id) VALUES (1, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET completed_at = excluded.completed_at, run_id = excluded.run_id`)
+          .bind(new Date().toISOString(), body.runId).run();
+        return json({ ok: true });
+      }
       if (request.method === 'POST' && (url.pathname === '/api/auth/login' || url.pathname === '/api/auth/password-reset-request')) {
         if (request.headers.get('Origin') !== url.origin) return json({ error: 'Invalid request origin.' }, 403);
         const limiter = url.pathname === '/api/auth/login' ? env.LOGIN_RATE_LIMITER : env.RESET_RATE_LIMITER;
@@ -317,6 +343,38 @@ async function handleRequest(request, env, context) {
       }
       const configuredPlayers = loadConfig(env);
       let players = await listAuthPlayers(env.GAMES_DB, configuredPlayers);
+      if (isRecovery) {
+        const player = await readSession(request, players, env);
+        if (!player) return json({ error: 'Login required.' }, 401);
+        if (request.method === 'GET') {
+          const decks = await listDeletedDecks(env.GAMES_DB, player);
+          const games = player.isAdmin ? await listDeletedGames(env.GAMES_DB) : { games: [] };
+          return json({ ...decks, ...games });
+        }
+        if (request.method !== 'POST') return json({ error: 'Method not allowed.' }, 405, { Allow: 'GET, POST' });
+        if (request.headers.get('Origin') !== url.origin) return json({ error: 'Invalid request origin.' }, 403);
+        if (!(request.headers.get('Content-Type') || '').toLowerCase().startsWith('application/json')) return json({ error: 'Expected JSON.' }, 415);
+        const body = await readJsonBody(request, 2048);
+        if (!['game', 'deck'].includes(body?.type)) return json({ error: 'Invalid recovery type.' }, 400);
+        if (body.type === 'game' && !player.isAdmin) return json({ error: 'Administrator login required.' }, 403);
+        const result = body.type === 'game'
+          ? await restoreDeletedGame(env.GAMES_DB, body.id)
+          : await restoreDeletedDeck(env.GAMES_DB, player, body.id);
+        if (result.error) return json({ error: result.error }, result.status);
+        await recordServerSuccess(env.AUDIT_DB, player, `${body.type}-save`, body.id, 'recovery',
+          body.type === 'game' ? 'Deleted game restored' : 'Deleted deck restored');
+        return json(result);
+      }
+      if (url.pathname === '/api/admin/backup-status') {
+        if (request.method !== 'GET') return json({ error: 'Method not allowed.' }, 405, { Allow: 'GET' });
+        const player = await readSession(request, players, env);
+        if (!player?.isAdmin) return json({ error: 'Administrator login required.' }, 403);
+        if (typeof env.BACKUP_STATUS_SECRET !== 'string' || env.BACKUP_STATUS_SECRET.length < 32) {
+          return json({ configured: false });
+        }
+        const backup = await env.GAMES_DB.prepare('SELECT completed_at, run_id FROM backup_status WHERE id = ?').bind(1).first();
+        return json({ configured: true, backup: backup || null });
+      }
       if (isDeckCards) {
         const player = await readSession(request, players, env);
         if (!player) return json({ error: 'Login required.' }, 401);
@@ -331,7 +389,8 @@ async function handleRequest(request, env, context) {
           if (request.method !== 'GET') return json({ error: 'Method not allowed.' }, 405, { Allow: 'GET, POST' });
           const mode = url.searchParams.get('mode');
           let result;
-          if (mode === 'card') result = await fetchDeckCard(url.searchParams.get('name'));
+          if (mode === 'banned') result = await fetchCommanderBanList();
+          else if (mode === 'card') result = await fetchDeckCard(url.searchParams.get('name'));
           else if (mode === 'token-card') result = await fetchDeckCard(url.searchParams.get('name'), { token: true });
           else if (mode === 'tokens') result = await searchDeckTokens(url.searchParams.get('q'));
           else if (mode === 'art') result = await fetchDeckArts(url.searchParams.get('name'), url.searchParams.get('oracleId'));
@@ -361,6 +420,26 @@ async function handleRequest(request, env, context) {
         if (request.method !== 'GET') return json({ error: 'Method not allowed.' }, 405, { Allow: 'GET' });
         players = await registerGamePlayers(env.GAMES_DB, configuredPlayers);
         return json({ players: players.map(({ username, displayName }) => ({ username, displayName })) });
+      }
+      if (isDeckHistory) {
+        const player = await readSession(request, players, env);
+        if (!player) return json({ error: 'Login required.' }, 401);
+        if (request.method === 'GET') {
+          const id = url.searchParams.get('id');
+          const versions = await listDeckHistory(env.GAMES_DB, id);
+          if (versions.error) return json({ error: versions.error }, versions.status);
+          const version = url.searchParams.get('version');
+          const result = version ? await readDeckHistory(env.GAMES_DB, id, version) : versions;
+          return result.error ? json({ error: result.error }, result.status) : json(result);
+        }
+        if (request.method !== 'POST') return json({ error: 'Method not allowed.' }, 405, { Allow: 'GET, POST' });
+        if (request.headers.get('Origin') !== url.origin) return json({ error: 'Invalid request origin.' }, 403);
+        if (!(request.headers.get('Content-Type') || '').toLowerCase().startsWith('application/json')) return json({ error: 'Expected JSON.' }, 415);
+        const body = await readJsonBody(request, 2048);
+        const result = await restoreDeckHistory(env.GAMES_DB, player, body);
+        if (result.error) return json({ error: result.error }, result.status);
+        await recordServerSuccess(env.AUDIT_DB, player, 'deck-update', result.deck.id, 'decks', 'Deck version restored', { Name: result.deck.name, Owner: result.deck.owner });
+        return json(result);
       }
       if (isDeckDetail) {
         const player = await readSession(request, players, env);
@@ -523,13 +602,13 @@ async function handleRequest(request, env, context) {
         }
         const body = await readJsonBody(request, 4096);
         if (request.method === 'PUT') {
-          if (!await saveRecord(env.GAMES_DB, body)) return json({ error: 'Invalid record.' }, 400);
+          if (!await saveRecord(env.GAMES_DB, body)) return json({ error: 'Invalid record. Check the value and date; use commas only as thousands separators.' }, 400);
           await recordServerSuccess(env.AUDIT_DB, player, 'record-update', '', 'records', 'Record edited');
           return json({ ok: true }, 200, { 'Cache-Control': 'no-store' });
         }
         const id = await createCustomRecord(env.GAMES_DB, body);
         if (id) await recordServerSuccess(env.AUDIT_DB, player, 'record-save', String(id), 'records', 'Record saved');
-        return id ? json({ ok: true, id }, 201, { 'Cache-Control': 'no-store' }) : json({ error: 'Invalid record.' }, 400);
+        return id ? json({ ok: true, id }, 201, { 'Cache-Control': 'no-store' }) : json({ error: 'Invalid record. Check the title, value and date; use commas only as thousands separators.' }, 400);
       }
       if (isGameWrite) {
         if (request.headers.get('Origin') !== url.origin) return json({ error: 'Invalid request origin.' }, 403);
@@ -570,6 +649,10 @@ async function handleRequest(request, env, context) {
         if (url.pathname === '/api/decks') return json(await listDecks(env.GAMES_DB), 200, { 'Cache-Control': 'private, no-store' });
         if (url.pathname === '/api/stats/commanders') return json(await listCommanderStats(env.GAMES_DB), 200, { 'Cache-Control': 'private, no-store' });
         if (url.pathname === '/api/stats/rankings') return json(await listRankings(env.GAMES_DB), 200, { 'Cache-Control': 'private, no-store' });
+        if (url.pathname === '/api/stats/head-to-head') {
+          const result = await listHeadToHead(env.GAMES_DB, url.searchParams);
+          return result ? json(result, 200, { 'Cache-Control': 'private, no-store' }) : json({ error: 'Choose two different players or commanders.' }, 400);
+        }
         if (url.pathname === '/api/games/options') return json(await listGameOptions(env.GAMES_DB), 200, { 'Cache-Control': 'private, no-store' });
         const result = await listGames(env.GAMES_DB, url.searchParams);
         return result ? json(result, 200, { 'Cache-Control': 'private, no-store' }) : json({ error: 'Invalid game filters.' }, 400);
@@ -731,6 +814,9 @@ async function handleRequest(request, env, context) {
 }
 
 export default {
+  async scheduled(controller, env) {
+    await purgeExpiredRecovery(env.GAMES_DB);
+  },
   async fetch(request, env) {
     let response;
     const context = {};

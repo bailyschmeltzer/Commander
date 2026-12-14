@@ -52,6 +52,7 @@
           <button id="playtest-reset-session" type="button" class="playtest-danger">Reset</button>
         </div>
       </header>
+      <p id="playtest-storage-warning" class="playtest-storage-warning" role="alert" hidden></p>
 
       <main class="playtest-workspace">
         <section class="playtest-stage" aria-label="Playtest table">
@@ -156,6 +157,16 @@
               <button id="playtest-undo" type="button" class="playtest-secondary" title="Undo">Undo</button>
               <button id="playtest-untap-all" type="button" class="playtest-secondary" title="Untap all battlefield cards">Untap All</button>
             </div>
+            <details class="playtest-tool-group">
+              <summary>Opening-hand odds</summary>
+              <p class="playtest-muted">Calculate odds for a fresh seven-card hand from the selected saved deck. Commanders are excluded.</p>
+              <label for="playtest-odds-type">Card type or name</label>
+              <input id="playtest-odds-type" type="text" value="Land" />
+              <label for="playtest-odds-minimum">At least</label>
+              <input id="playtest-odds-minimum" type="number" min="1" max="7" step="1" value="3" />
+              <button id="playtest-odds-calculate" type="button" class="playtest-secondary">Calculate</button>
+              <p id="playtest-odds-result" role="status"></p>
+            </details>
             <label class="playtest-inline-toggle" for="playtest-touch-move-mode">
               <input id="playtest-touch-move-mode" type="checkbox" />
               Tap zones to move selected cards
@@ -291,7 +302,7 @@
     </dialog>
 
     <script src="card-images.js"></script>
-    <script src="playtest/playtest.js?v=12"></script>
+    <script src="playtest/playtest.js?v=14"></script>
     <script src="page-switch.js"></script>
     <script src="auth.js"></script>
   </body>

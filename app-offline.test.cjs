@@ -100,7 +100,7 @@ test('conflicting game edits keep the form and submit the loaded revision', asyn
   assert.match(status.textContent, /changed in another session/);
 });
 
-test('deck validation excludes banned, illegal and unverified cards and ignores reminder text', () => {
+test('deck validation uses the ban list rather than missing legality metadata', () => {
   const context = vm.createContext({
     window: { CommanderDeckRules: { isUnlimitedCopiesCard: () => false } },
     getIdentityKey: (name) => String(name || '').toLowerCase(),
@@ -113,11 +113,13 @@ test('deck validation excludes banned, illegal and unverified cards and ignores 
   assert.equal(context.getDeckValidationSummary(deck).isValid, true);
   deck.cards[0] = { name: 'Banned', isBanned: true, colorIdentity: [] };
   assert.equal(context.getDeckValidationSummary(deck).isValid, false);
-  deck.cards[0] = { name: 'Un-card', isCommanderLegal: false };
-  assert.equal(context.getDeckValidationSummary(deck).isValid, false);
-  assert.deepEqual(Array.from(context.getDeckValidationSummary(deck).legalityReview), ['Un-card']);
-  deck.cards[0] = { name: 'Old card' };
-  assert.equal(context.getDeckValidationSummary(deck).isValid, false);
+  deck.cards[0] = { name: 'Sol Ring', isCommanderLegal: false };
+  assert.equal(context.getDeckValidationSummary(deck).isValid, true);
+  deck.cards[0] = { name: 'Sol Ring' };
+  assert.equal(context.getDeckValidationSummary(deck).isValid, true);
+  assert.equal(context.getDeckValidationSummary(deck, (card) => card.name === 'Sol Ring').isValid, false);
+  deck.cards[0] = { name: 'Sol Ring', isBanned: true };
+  assert.equal(context.getDeckValidationSummary(deck, () => false).isValid, true);
   assert.equal(context.normalizeDeckCardEntry({ id: 'old', name: 'Old card' }).isCommanderLegal, null);
   deck.cards[0] = { name: 'Crypt Ghast', colorIdentity: ['B'], isCommanderLegal: true,
     oracleText: 'Extort (Whenever you cast a spell (including a copy), you may pay {W/B}.) Add {B}.' };
@@ -234,28 +236,76 @@ function loadFunctions(names, globals = {}) {
   return context;
 }
 
-test('storage write failures are visible in the status panel', () => {
+test('storage failures show actionable messages and log safe operation details', () => {
   const status = { textContent: '', hidden: true };
-  const app = loadFunctions(['showStorageError', 'writeLocalStorageValue'], {
+  const failures = [];
+  const app = loadFunctions(['showStorageError', 'readLocalStorageValue', 'writeLocalStorageValue', 'removeLocalStorageValue'], {
     storageStatus: status,
     storageErrorMessage: '',
-    localStorage: { setItem() { throw new Error('storage full'); } },
+    CommanderAudit: { failure: (action, metadata) => failures.push({ action, metadata }) },
+    localStorage: {
+      setItem() { throw Object.assign(new Error('private value'), { name: 'QuotaExceededError' }); },
+      getItem() { throw Object.assign(new Error('private key'), { name: 'SecurityError' }); },
+      removeItem() { throw new Error('private key'); },
+    },
   });
-  assert.equal(app.writeLocalStorageValue('key', 'value'), false);
-  assert.match(status.textContent, /storage full/);
+  assert.equal(app.writeLocalStorageValue('deckBuilderSelectedCardDraft', 'private value'), false);
+  assert.match(status.textContent, /storage is full/i);
   assert.equal(status.hidden, false);
+  assert.equal(app.readLocalStorageValue('private key'), null);
+  assert.match(status.textContent, /storage is blocked/i);
+  assert.equal(app.removeLocalStorageValue('private key'), false);
+  assert.deepEqual(JSON.parse(JSON.stringify(failures)), [
+    { action: 'storage', metadata: { reason: 'storage-quota', operation: 'write', storageItem: 'selected-card', errorType: 'QuotaExceededError', valueLength: 13 } },
+    { action: 'storage', metadata: { reason: 'storage-blocked', operation: 'read', storageItem: 'other', errorType: 'SecurityError' } },
+    { action: 'storage', metadata: { reason: 'storage-error', operation: 'remove', storageItem: 'other', errorType: 'Unknown' } },
+  ]);
+  assert.doesNotMatch(JSON.stringify(failures), /private/);
+});
+
+test('missing browser storage is reported rather than treated as success', () => {
+  const failures = [];
+  const app = loadFunctions(['showStorageError', 'readLocalStorageValue', 'removeLocalStorageValue'], {
+    storageStatus: { textContent: '', hidden: true }, storageErrorMessage: '',
+    CommanderAudit: { failure: (action, metadata) => failures.push(metadata.reason) },
+  });
+  assert.equal(app.readLocalStorageValue('key'), null);
+  assert.equal(app.removeLocalStorageValue('key'), false);
+  assert.deepEqual(failures, ['storage-unavailable', 'storage-unavailable']);
+});
+
+test('deck builder selection does not write browser storage while rendering', () => {
+  const builder = fs.readFileSync(`${__dirname}\\deckbuilder.js`, 'utf8');
+  const definition = builder.match(/^  function renderDeckBuilderSelection\(\) \{[\s\S]*?^  \}/m);
+  assert.ok(definition);
+  const selection = { dataset: { selectedCard: 'old' }, innerHTML: '' };
+  const context = vm.createContext({
+    deckBuilderSelection: selection, deckBuilderSelectedCard: null,
+    ensureActiveDeckBuilderRecord: () => null, normalizeDeckCardEntry: (card) => card,
+    persistDeckBuilderSelectedCard: () => { throw new Error('Unexpected storage write'); },
+  });
+  vm.runInContext(definition[0], context);
+  context.renderDeckBuilderSelection();
+  assert.match(selection.innerHTML, /Search for a card/);
+  assert.equal(selection.dataset.selectedCard, undefined);
 });
 
 test('page-exit flushing preserves local decks while server edits are staged separately', () => {
   const state = { decks: [{ id: 'one', name: 'Browser copy' }] };
   const saved = [];
-  const app = loadFunctions(['flushStateForPageExit'], {
+  const cleared = [];
+  const app = loadFunctions(['flushQueuedDeckPersist', 'flushStateForPageExit'], {
     localStateHydrated: true, pageExitFlushStamp: 0, appState: state,
-    flushQueuedDeckPersist: () => {}, persistLocalState: (value) => saved.push(value),
-    saveTrackerLookupCache: () => {},
+    decksPersistTimer: null, persistLocalState: (value) => saved.push(value),
+    saveTrackerLookupCache: () => {}, clearTimeout: (timer) => cleared.push(timer),
   });
   app.flushStateForPageExit({ force: true });
+  assert.equal(saved.length, 1);
   assert.equal(saved[0].decks[0].name, 'Browser copy');
+  app.decksPersistTimer = 7;
+  app.flushStateForPageExit({ force: true });
+  assert.equal(saved.length, 2);
+  assert.deepEqual(cleared, [7]);
 });
 
 test('only successfully persisted app changes are sent to the audit queue', () => {
@@ -519,8 +569,8 @@ test('playtest ignores a previous account catalog response and keeps browser dec
   let resolveResponse;
   const context = loadPlaytestFunctions(['updateDeckCatalog', 'refreshDeckCatalog'], {
     state, deckStatusEl, deckSelect: { value: '' }, user: { username: 'first' },
-    catalogRequestId: 0, browserDecks: [{ id: 'local', name: 'Local' }], serverDecks: [],
-    loadDeckCatalog: () => {}, renderDeckOptions: () => {},
+    catalogRequestId: 0, browserDecks: [{ id: 'local', name: 'Local' }], serverDecks: [], catalogStorageWarning: '',
+    loadDeckCatalog: () => {}, renderDeckOptions: () => {}, invalidateOpeningHandOdds: () => {},
     fetch: () => new Promise((resolve) => { resolveResponse = resolve; }),
   });
   const first = context.refreshDeckCatalog();
@@ -897,7 +947,7 @@ test('suggestion cards render artwork and escaped rules for both faces without d
   const escape = (value) => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
   const context = vm.createContext({
     escapeHtml: escape, cardImageUrl: (url) => `/proxy?url=${url}`, getDeckCardRulesText: () => '',
-    getDeckCardStatLine: () => '', formatCommanderBuilderRichText: escape,
+    getDeckCardStatLine: () => '', formatCommanderBuilderRichText: escape, isDeckCardBanned: (card) => Boolean(card.isBanned),
   });
   vm.runInContext(match[0], context);
   const html = context.renderDeckCardRow({

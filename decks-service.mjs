@@ -105,8 +105,6 @@ export function deckReadiness(deck, summary = buildDeckRecord(deck)) {
   if (deck.cards.some((card) => [...effectiveColors(card)].some((color) => !colors.has(color)))) {
     return 'Color identity violations';
   }
-  if ([deck.commander, deck.secondCommander, ...deck.cards]
-    .some((card) => card && card.isCommanderLegal !== true)) return 'Legality needs review';
   return 'Ready';
 }
 
@@ -142,7 +140,7 @@ export async function listDecks(db) {
         powerLevel: row.power_level,
         inRotation: Boolean(row.in_rotation),
         updatedAt: row.updated_at,
-        status: row.status || summaryStatus(row) || 'Validation unavailable',
+        status: row.status === 'Legality needs review' ? 'Ready' : row.status || summaryStatus(row) || 'Validation unavailable',
         bannedCount: row.banned_count,
         pointsPerGame: row.commander_name ? pointsByCommander.get(identityKey(row.commander_name)) ?? 0 : null,
     })),

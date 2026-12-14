@@ -460,3 +460,46 @@ export async function listRankings(db) {
   const rows = await db.prepare('SELECT raw FROM games ORDER BY date, id').all();
   return computeRankings(rows.results.map((row) => JSON.parse(row.raw)));
 }
+
+function comparisonKey(type, value) {
+  return type === 'player'
+    ? String(value || '').trim().replace(/\s+/g, ' ').toLowerCase()
+    : identityKey(value);
+}
+
+export function computeHeadToHead(rawGames, type, first, second) {
+  const firstKey = comparisonKey(type, first);
+  const secondKey = comparisonKey(type, second);
+  if (!['player', 'commander'].includes(type) || !firstKey || !secondKey || firstKey === secondKey
+    || first.length > 150 || second.length > 150) return null;
+  const result = { games: 0, firstWins: 0, secondWins: 0, otherWins: 0, draws: 0 };
+  for (const raw of rawGames) {
+    const game = buildGameRecord(raw);
+    if (!game) continue;
+    const keyOf = (row) => comparisonKey(type, row[type]);
+    if (!game.rows.some((row) => keyOf(row) === firstKey)
+      || !game.rows.some((row) => keyOf(row) === secondKey)) continue;
+    result.games += 1;
+    if (game.view.result === 'draw') {
+      result.draws += 1;
+      continue;
+    }
+    const winnerKey = comparisonKey('player', game.winner);
+    const winner = winnerKey && game.rows.find((row) => comparisonKey('player', row.player) === winnerKey);
+    const winnerSelectionKey = winner ? keyOf(winner) : '';
+    if (winnerSelectionKey === firstKey) result.firstWins += 1;
+    else if (winnerSelectionKey === secondKey) result.secondWins += 1;
+    else result.otherWins += 1;
+  }
+  return result;
+}
+
+export async function listHeadToHead(db, search) {
+  const type = search.get('type') || '';
+  const first = search.get('first') || '';
+  const second = search.get('second') || '';
+  if (!['player', 'commander'].includes(type) || !comparisonKey(type, first) || !comparisonKey(type, second)
+    || comparisonKey(type, first) === comparisonKey(type, second) || first.length > 150 || second.length > 150) return null;
+  const rows = await db.prepare('SELECT raw FROM games ORDER BY date, id').all();
+  return computeHeadToHead(rows.results.map((row) => JSON.parse(row.raw)), type, first, second);
+}

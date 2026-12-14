@@ -47,6 +47,7 @@ const FAILURE_REASONS = {
     'record-validation', 'card-token-section', 'card-duplicate', 'card-commander-legality',
     'card-commander-pairing',
   ],
+  storage: ['storage-quota', 'storage-blocked', 'storage-unavailable', 'storage-error'],
   network: ['connection', 'http', 'audit-unavailable'],
   'app-error': ['read-only', 'app-reported'],
   'client-error': ['script-error', 'promise-rejection', 'image-load', 'script-load', 'style-load', 'resource-load'],
@@ -59,6 +60,8 @@ const ERROR_TYPES = new Set([
   'Error', 'TypeError', 'ReferenceError', 'SyntaxError', 'RangeError',
   'SecurityError', 'QuotaExceededError', 'NotSupportedError', 'AbortError', 'InvalidStateError',
 ]);
+const STORAGE_ERROR_TYPES = new Set(['QuotaExceededError', 'SecurityError', 'NotAllowedError', 'NotSupportedError', 'InvalidStateError', 'Unknown']);
+const STORAGE_ITEMS = new Set(['app-state', 'lookup-index', 'power-levels', 'deck-lists', 'deck-records', 'records', 'live-game', 'live-game-undo', 'selected-card', 'playtest-session', 'playtest-decks', 'other']);
 const ERROR_SCRIPTS = new Set(['playtest', 'audit', 'auth', 'card-images']);
 
 function safeText(value) {
@@ -75,7 +78,12 @@ function validateMetadata(metadata, result, action) {
     if (metadata.target !== undefined && !FAILURE_TARGETS.has(metadata.target)) return null;
     if (metadata.status !== undefined && (!Number.isInteger(metadata.status) || metadata.status < 400 || metadata.status > 599)) return null;
     if (metadata.field !== undefined && !['', 'player', 'commander', 'date', 'place', 'kills', 'starting life', 'set', 'placement', 'wins', 'losses', 'ties'].includes(metadata.field)) return null;
-    if (metadata.errorType !== undefined && (action !== 'client-error' || !ERROR_TYPES.has(metadata.errorType))) return null;
+    if (metadata.errorType !== undefined && !(action === 'client-error' && ERROR_TYPES.has(metadata.errorType))
+      && !(action === 'storage' && STORAGE_ERROR_TYPES.has(metadata.errorType))) return null;
+    if (metadata.operation !== undefined && (action !== 'storage' || !['read', 'write', 'remove'].includes(metadata.operation))) return null;
+    if (metadata.storageItem !== undefined && (action !== 'storage' || !STORAGE_ITEMS.has(metadata.storageItem))) return null;
+    if (metadata.valueLength !== undefined && (action !== 'storage' || metadata.operation !== 'write'
+      || !Number.isSafeInteger(metadata.valueLength) || metadata.valueLength < 0 || metadata.valueLength > 100000000)) return null;
     if (metadata.script !== undefined && (action !== 'client-error' || !ERROR_SCRIPTS.has(metadata.script))) return null;
     if (metadata.line !== undefined && (action !== 'client-error' || !metadata.script
       || !Number.isSafeInteger(metadata.line) || metadata.line < 1 || metadata.line > 10000000)) return null;
@@ -85,6 +93,9 @@ function validateMetadata(metadata, result, action) {
       ...(metadata.status ? { status: metadata.status } : {}),
       ...(metadata.field ? { field: metadata.field } : {}),
       ...(metadata.errorType ? { errorType: metadata.errorType } : {}),
+      ...(metadata.operation ? { operation: metadata.operation } : {}),
+      ...(metadata.storageItem ? { storageItem: metadata.storageItem } : {}),
+      ...(metadata.valueLength !== undefined ? { valueLength: metadata.valueLength } : {}),
       ...(metadata.script ? { script: metadata.script } : {}),
       ...(metadata.line ? { line: metadata.line } : {}),
     };

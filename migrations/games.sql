@@ -8,6 +8,12 @@ CREATE TABLE IF NOT EXISTS games (
   raw TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS backup_status (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  completed_at TEXT NOT NULL,
+  run_id TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS games_date ON games (date DESC, id);
 
 CREATE TABLE IF NOT EXISTS game_participants (
@@ -16,6 +22,39 @@ CREATE TABLE IF NOT EXISTS game_participants (
   player TEXT NOT NULL,
   commander TEXT NOT NULL,
   PRIMARY KEY (game_id, position)
+);
+
+CREATE TABLE IF NOT EXISTS deleted_games (
+  id TEXT PRIMARY KEY,
+  deletion_id TEXT NOT NULL UNIQUE,
+  deleted_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  date TEXT NOT NULL,
+  winner TEXT NOT NULL,
+  player_count INTEGER NOT NULL,
+  total_kills INTEGER NOT NULL,
+  view TEXT NOT NULL,
+  raw TEXT NOT NULL,
+  restore_token TEXT
+);
+
+CREATE TABLE IF NOT EXISTS deleted_decks (
+  id TEXT PRIMARY KEY,
+  deletion_id TEXT NOT NULL UNIQUE,
+  deleted_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  name TEXT NOT NULL,
+  owner_user_id TEXT NOT NULL,
+  revision TEXT NOT NULL,
+  chunk_count INTEGER NOT NULL,
+  restore_token TEXT
+);
+
+CREATE TABLE IF NOT EXISTS deleted_deck_chunks (
+  deletion_id TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  data TEXT NOT NULL,
+  PRIMARY KEY (deletion_id, position)
 );
 
 CREATE INDEX IF NOT EXISTS game_participants_player ON game_participants (player);
@@ -55,6 +94,24 @@ CREATE TABLE IF NOT EXISTS deck_detail_chunks (
   position INTEGER NOT NULL,
   data TEXT NOT NULL,
   PRIMARY KEY (deck_id, position)
+);
+
+CREATE TABLE IF NOT EXISTS deck_history (
+  deck_id TEXT NOT NULL,
+  revision TEXT NOT NULL,
+  saved_at TEXT NOT NULL,
+  name TEXT NOT NULL,
+  owner_user_id TEXT NOT NULL,
+  chunk_count INTEGER NOT NULL,
+  PRIMARY KEY (deck_id, revision)
+);
+
+CREATE TABLE IF NOT EXISTS deck_history_chunks (
+  deck_id TEXT NOT NULL,
+  revision TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  data TEXT NOT NULL,
+  PRIMARY KEY (deck_id, revision, position)
 );
 
 CREATE TABLE IF NOT EXISTS deck_readiness (

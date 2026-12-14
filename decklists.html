@@ -64,10 +64,18 @@
       <!-- Primary page content. -->
       <main>
         <section class="card">
+          <h2>Recently deleted</h2>
+          <p>Deleted decks can be recovered for 90 days. Administrators can also recover deleted games.</p>
+          <button type="button" id="recovery-refresh" class="secondary-button">Load deleted items</button>
+          <p id="recovery-status" role="status">Log in to view recoverable items.</p>
+          <div id="recovery-list"></div>
+        </section>
+        <section class="card">
           <div class="deck-library-header">
             <div>
               <h2>Built Decks</h2>
               <p class="records-helper-text">Use this page as the entry point for the deck builder. Open an existing deck or start a new one.</p>
+              <p class="records-helper-text">Ban warnings here use saved card data; open a deck to check the current ban list.</p>
             </div>
             <div class="deck-library-header-actions">
               <button type="button" id="deck-library-create">Add New Deck</button>

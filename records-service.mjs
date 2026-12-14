@@ -19,7 +19,9 @@ function text(value, max) {
 }
 
 function numeric(value) {
-  const parsed = Number.parseFloat(String(value ?? '').trim());
+  const text = String(value ?? '').trim();
+  if (!/^[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(text)) return null;
+  const parsed = Number(text.replace(/,/g, ''));
   return Number.isFinite(parsed) ? parsed : null;
 }
 

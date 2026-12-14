@@ -111,6 +111,16 @@ button:disabled {
   white-space: nowrap;
 }
 
+.playtest-storage-warning:not([hidden]) {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--playtest-danger);
+  border-radius: 8px;
+  background: #fff1f1;
+  color: var(--playtest-danger);
+  font-size: 0.85rem;
+}
+
 .playtest-header-actions {
   display: flex;
   flex: 0 0 auto;

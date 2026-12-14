@@ -80,6 +80,27 @@ async function login(worker, env, username, password) {
   return changed.headers.get('Set-Cookie').split(';')[0];
 }
 
+test('backup status accepts only the reporting secret and is visible only to admins', async () => {
+  const { default: worker } = await import('./auth-worker.mjs');
+  const db = database();
+  const env = { ...environment(db), BACKUP_STATUS_SECRET: 'a-test-secret-with-at-least-32-characters' };
+  const admin = await login(worker, env, 'baily', 'private-test-password-only');
+  const ordinary = await login(worker, env, 'alex', 'commander-alex');
+  const report = (secret, runId) => request(worker, env, '/api/backup-status/report', {
+    method: 'POST', headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ runId }),
+  });
+  assert.equal((await report('wrong', '123')).status, 403);
+  assert.equal((await report(env.BACKUP_STATUS_SECRET, 'invalid')).status, 400);
+  assert.equal((await request(worker, env, '/api/admin/backup-status', { headers: { Cookie: ordinary } })).status, 403);
+  assert.equal((await report(env.BACKUP_STATUS_SECRET, '123')).status, 200);
+  const status = await request(worker, env, '/api/admin/backup-status', { headers: { Cookie: admin } });
+  const body = await status.json();
+  assert.equal(body.configured, true);
+  assert.equal(body.backup.run_id, '123');
+  assert.ok(Number.isFinite(Date.parse(body.backup.completed_at)));
+});
+
 test('audit records changes and failures, excludes successful reads and logins, and is admin-only', async () => {
   const { default: worker } = await import('./auth-worker.mjs');
   const db = database();
@@ -359,6 +380,13 @@ test('browser queues changes and retries delivery without losing event ids', asy
   assert.deepEqual(acceptedFailures[1].metadata, sent[8].metadata);
   assert.equal(validateClientEvents([{ ...sent[8], metadata: { ...sent[8].metadata, script: 'private-value' } }], { username: 'alex' }), null);
   assert.equal(validateClientEvents([{ ...sent[8], metadata: { ...sent[8].metadata, line: -1 } }], { username: 'alex' }), null);
+
+  localStorage.setItem = () => { throw Object.assign(new Error('quota'), { name: 'QuotaExceededError' }); };
+  window.CommanderAudit.failure('storage', { reason: 'storage-quota', operation: 'write', storageItem: 'selected-card', errorType: 'QuotaExceededError', valueLength: 13 });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(sent[11].action, 'storage');
+  assert.equal(sent[11].metadata.reason, 'storage-quota');
+  assert.ok(validateClientEvents([sent[11]], { username: 'alex' }));
 });
 
 test('live game validation records specific safe reasons through the audit pipeline', async () => {
@@ -459,4 +487,25 @@ test('new validation reasons are accepted and displayed without exposing raw met
     assert.deepEqual(Object.keys(event.metadata), ['reason']);
     assert.notEqual(context.failureExplanation(event), 'No more specific explanation was captured for this event.');
   }
+});
+
+test('storage audit metadata is allowlisted and survives persistence', async () => {
+  const { validateClientEvents, insertAuditEvents } = await import('./audit-service.mjs');
+  const db = database();
+  const event = {
+    id: randomUUID(), occurredAt: new Date().toISOString(), result: 'failed', action: 'storage',
+    actor: 'alex', page: '/deckbuilder.html', entityId: '',
+    metadata: { reason: 'storage-quota', operation: 'write', storageItem: 'selected-card',
+      errorType: 'QuotaExceededError', valueLength: 123, raw: 'private value' },
+  };
+  const accepted = validateClientEvents([event], { username: 'alex' });
+  assert.ok(accepted);
+  await insertAuditEvents(db, accepted);
+  const stored = JSON.parse(db.sqlite.prepare('SELECT context FROM audit_event_details WHERE event_id = ?').get(event.id).context);
+  assert.deepEqual(stored, { reason: 'storage-quota', operation: 'write', storageItem: 'selected-card', errorType: 'QuotaExceededError', valueLength: 123 });
+  assert.equal(validateClientEvents([{ ...event, metadata: { ...event.metadata, storageItem: 'private key' } }], { username: 'alex' }), null);
+  assert.equal(validateClientEvents([{ ...event, metadata: { ...event.metadata, errorType: 'private value' } }], { username: 'alex' }), null);
+  assert.equal(validateClientEvents([{ ...event, metadata: { ...event.metadata, operation: 'read' } }], { username: 'alex' }), null);
+  const playtest = { ...event, metadata: { ...event.metadata, storageItem: 'playtest-session' } };
+  assert.equal(validateClientEvents([playtest], { username: 'alex' })[0].metadata.storageItem, 'playtest-session');
 });

@@ -7,11 +7,66 @@
   const streaksSummary = document.getElementById('streaks-summary');
   const playerStreaksBody = document.getElementById('player-streaks-body');
   const commanderStreaksBody = document.getElementById('commander-streaks-body');
+  const comparisonType = document.getElementById('head-to-head-type');
+  const comparisonFirst = document.getElementById('head-to-head-first');
+  const comparisonSecond = document.getElementById('head-to-head-second');
+  const comparisonButton = document.getElementById('head-to-head-compare');
+  const comparisonResult = document.getElementById('head-to-head-result');
   const hasView = Boolean(summary || tableBody || recentPlayerBody || recentCommanderBody || playerStreaksBody || commanderStreaksBody);
 
   let user;
   let data = null;
   let requestId = 0;
+  let comparisonRequestId = 0;
+
+  function populateComparison() {
+    if (!comparisonType || !comparisonFirst || !comparisonSecond) return;
+    const entries = comparisonType.value === 'commander' ? data?.commanders : data?.players;
+    const names = (Array.isArray(entries) ? entries : []).map((entry) => entry.name).filter(Boolean)
+      .sort((a, b) => a.localeCompare(b));
+    for (const select of [comparisonFirst, comparisonSecond]) {
+      select.replaceChildren();
+      const placeholder = document.createElement('option');
+      placeholder.value = '';
+      placeholder.textContent = 'Choose one';
+      select.appendChild(placeholder);
+      for (const name of names) {
+        const option = document.createElement('option');
+        option.value = name;
+        option.textContent = name;
+        select.appendChild(option);
+      }
+    }
+    comparisonRequestId += 1;
+    comparisonResult.textContent = 'Choose two different entries to compare.';
+  }
+
+  function invalidateComparison() {
+    comparisonRequestId += 1;
+    comparisonResult.textContent = 'Choose two different entries to compare.';
+  }
+
+  async function compareHeadToHead() {
+    const first = comparisonFirst.value;
+    const second = comparisonSecond.value;
+    if (!first || !second || first === second) {
+      comparisonResult.textContent = 'Choose two different entries to compare.';
+      return;
+    }
+    const current = ++comparisonRequestId;
+    comparisonResult.textContent = 'Loading comparison...';
+    const query = new URLSearchParams({ type: comparisonType.value, first, second });
+    try {
+      const response = await fetch(`/api/stats/head-to-head?${query}`, { credentials: 'same-origin', cache: 'no-store' });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Comparison unavailable.');
+      if (current !== comparisonRequestId) return;
+      const rate = (wins) => result.games ? `${(wins * 100 / result.games).toFixed(1)}%` : '—';
+      comparisonResult.textContent = `${result.games} shared games: ${first} won ${result.firstWins} (${rate(result.firstWins)}); ${second} won ${result.secondWins} (${rate(result.secondWins)}); other winners ${result.otherWins}; drawn games ${result.draws}.`;
+    } catch (error) {
+      if (current === comparisonRequestId) comparisonResult.textContent = error instanceof TypeError ? 'Unable to reach the comparison service.' : error.message;
+    }
+  }
 
   function esc(value) {
     return String(value ?? '')
@@ -297,6 +352,7 @@
       await loadCommanderDeckKeys();
       if (currentRequest !== requestId) return;
       data = body;
+      populateComparison();
       render();
     } catch (error) {
       if (currentRequest !== requestId) return;
@@ -310,7 +366,11 @@
     user = next;
     requestId += 1;
     data = null;
+    comparisonRequestId += 1;
     if (!user) {
+      if (comparisonResult) comparisonResult.textContent = 'Log in to compare shared games.';
+      comparisonFirst?.replaceChildren();
+      comparisonSecond?.replaceChildren();
       showMessage('Log in to view rankings.');
       return;
     }
@@ -318,6 +378,10 @@
   });
 
   if (hasView) showMessage('Checking login...');
+  comparisonType?.addEventListener('change', populateComparison);
+  comparisonFirst?.addEventListener('change', invalidateComparison);
+  comparisonSecond?.addEventListener('change', invalidateComparison);
+  comparisonButton?.addEventListener('click', () => { void compareHeadToHead(); });
 
   window.CommanderRankings = {
     hasView: () => hasView,

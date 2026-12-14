@@ -292,7 +292,7 @@ function getCardEffectiveColorIdentity(card) {
   return colors;
 }
 
-function getDeckValidationSummary(deck) {
+function getDeckValidationSummary(deck, isBanned = (card) => Boolean(card.isBanned)) {
   const normalizedDeck = deck?.cards && deck?.commander ? deck : normalizeDeckRecord(deck);
   const commander = normalizedDeck?.commander || null;
   const secondCommander = normalizedDeck?.secondCommander || null;
@@ -326,14 +326,11 @@ function getDeckValidationSummary(deck) {
   });
 
   const bannedCards = [];
-  if (commander?.isBanned) bannedCards.push(commander.name);
-  if (secondCommander?.isBanned) bannedCards.push(secondCommander.name);
+  if (commander && isBanned(commander)) bannedCards.push(commander.name);
+  if (secondCommander && isBanned(secondCommander)) bannedCards.push(secondCommander.name);
   normalizedDeck.cards.forEach((card) => {
-    if (card.isBanned) bannedCards.push(card.name);
+    if (isBanned(card)) bannedCards.push(card.name);
   });
-  const legalityReview = [...new Set([commander, secondCommander, ...normalizedDeck.cards]
-    .filter((card) => card && !card.isBanned && card.isCommanderLegal !== true)
-    .map((card) => card.name))];
 
   const commanderCount = (commander ? 1 : 0) + (secondCommander ? 1 : 0);
   const totalCards = normalizedDeck.cards.length + commanderCount;
@@ -362,9 +359,8 @@ function getDeckValidationSummary(deck) {
     totalCards,
     duplicates,
     bannedCards,
-    legalityReview,
     colorViolations,
-    isValid: validCommanderCount && totalCards === 100 && !duplicates.length && !bannedCards.length && !legalityReview.length && !colorViolations.length,
+    isValid: validCommanderCount && totalCards === 100 && !duplicates.length && !bannedCards.length && !colorViolations.length,
   };
 }
 

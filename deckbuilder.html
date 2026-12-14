@@ -105,6 +105,17 @@
             </div>
           </div>
           <div id="deck-builder-validation" class="deck-builder-validation"></div>
+          <details>
+            <summary>Saved versions</summary>
+            <p>Up to 25 earlier versions are kept. Save unsaved changes before restoring a version.</p>
+            <button type="button" id="deck-history-load" class="secondary-button">Load versions</button>
+            <label for="deck-history-select">Version</label>
+            <select id="deck-history-select"></select>
+            <button type="button" id="deck-history-compare" class="secondary-button">Compare</button>
+            <button type="button" id="deck-history-restore" class="secondary-button">Restore</button>
+            <p id="deck-history-status" role="status"></p>
+            <pre id="deck-history-comparison"></pre>
+          </details>
         </section>
 
         <section class="card deck-builder-search-card">
