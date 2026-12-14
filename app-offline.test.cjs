@@ -5,6 +5,349 @@ const { test } = require('node:test');
 
 const source = fs.readFileSync(`${__dirname}\\app.js`, 'utf8');
 
+function loadPageFunctions(file, names, globals) {
+  const content = fs.readFileSync(`${__dirname}\\${file}`, 'utf8');
+  const declarations = names.map((name) => {
+    const match = content.match(new RegExp(`^([ \\t]*)(?:async )?function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?^\\1\\}`, 'm'));
+    assert.ok(match, `Missing ${file} function: ${name}`);
+    return match[0];
+  });
+  const context = vm.createContext(globals);
+  vm.runInContext(declarations.join('\n'), context);
+  return context;
+}
+
+test('login reports unexpected responses without exposing response bodies', async () => {
+  const events = [];
+  let response = new Response('<html>private response</html>', { status: 502, headers: { 'cf-ray': 'abcdef1234567890-CMH' } });
+  const context = loadPageFunctions('auth.js', ['authResponseReference', 'invalidAuthResponse', 'request'], {
+    fetch: async () => response, window: { CommanderAudit: { failure: (...event) => events.push(event) } },
+    SyntaxError, Error,
+  });
+  await assert.rejects(context.request('/api/auth/session'), /HTTP 502; reference abcdef1234567890-CMH/);
+  assert.deepEqual(JSON.parse(JSON.stringify(events[0])), ['network', { reason: 'invalid-response', target: 'authentication', status: 502 }]);
+  response = Response.json({ unexpected: true });
+  await assert.rejects(context.request('/api/auth/session'), /unexpected response \(HTTP 200\)/);
+  assert.equal(events[1][1].status, undefined);
+  response = Response.json({ error: 'Login service is unavailable.' }, { status: 503 });
+  await assert.rejects(context.request('/api/auth/session'), /HTTP 503/);
+  response = Response.json({ user: null });
+  assert.equal((await context.request('/api/auth/session')).user, null);
+  response = Response.json({ user: null });
+  assert.equal((await context.request('/api/auth/logout')).user, null);
+  response = Response.json({});
+  await assert.rejects(context.request('/api/auth/logout'), /unexpected response \(HTTP 200\)/);
+});
+
+test('temporary session check failures keep the existing login and do not reset pages', async () => {
+  const calls = [];
+  const context = loadPageFunctions('auth.js', ['refreshSession'], {
+    busy: false, resolvedUser: { username: 'alex', displayName: 'Alex' }, authAnnounced: true,
+    status: {}, TypeError, Error,
+    setBusy: (value) => calls.push(['busy', value]),
+    showUser: (user) => calls.push(['show', user]),
+    announce: (user) => calls.push(['announce', user]),
+    request: async () => { throw new TypeError('network failure'); },
+  });
+  await context.refreshSession();
+  assert.match(context.status.textContent, /unable to verify.*cannot reach/i);
+  assert.deepEqual(calls, [['busy', true], ['busy', false]]);
+  context.request = async () => ({ user: null });
+  await context.refreshSession();
+  assert.deepEqual(calls.slice(-3), [['show', null], ['announce', null], ['busy', false]]);
+  calls.length = 0;
+  context.authAnnounced = false;
+  context.resolvedUser = null;
+  context.announce = (user) => { calls.push(['announce', user]); context.authAnnounced = true; };
+  context.request = async () => { throw new TypeError('network failure'); };
+  await context.refreshSession();
+  await context.refreshSession();
+  assert.equal(calls.filter(([kind]) => kind === 'announce').length, 1);
+});
+
+test('live game uses tab storage on quota failure and preserves earlier recovery data', () => {
+  const local = new Map([['recovery', 'previous']]);
+  const session = new Map();
+  const failures = [];
+  let sessionQuota = false;
+  const context = loadPageFunctions('livegame.js', ['reportLiveRecoveryFailure', 'clearLiveRecovery', 'saveLiveRecovery'], {
+    liveRecoveryBackend: 'local', liveRecoveryKey: 'recovery', liveRecoverySnapshot: null, liveBlocked: false,
+    liveSnapshot: () => ({ revision: 'v1', game: { life: 19 }, undo: [] }),
+    localStorage: {
+      setItem() { throw Object.assign(new Error('private data'), { name: 'QuotaExceededError' }); },
+      removeItem: (key) => local.delete(key),
+    },
+    sessionStorage: {
+      setItem(key, value) { if (sessionQuota) throw Object.assign(new Error('private data'), { name: 'QuotaExceededError' }); session.set(key, value); },
+      removeItem: (key) => session.delete(key),
+    },
+    window: { CommanderAudit: { failure: (...event) => failures.push(event) } },
+    setLiveStorageStatus: (...args) => { context.notice = args; }, updateLiveAvailability() {},
+  });
+  assert.equal(context.saveLiveRecovery(), true);
+  assert.equal(context.liveRecoveryBackend, 'session');
+  assert.equal(local.get('recovery'), 'previous');
+  assert.equal(JSON.parse(session.get('recovery')).game.life, 19);
+  context.clearLiveRecovery();
+  assert.equal(local.has('recovery'), false);
+  assert.equal(session.has('recovery'), false);
+  session.set('recovery', 'newest');
+  context.localStorage.removeItem = () => { throw new Error('blocked'); };
+  assert.throws(() => context.clearLiveRecovery(), /blocked/);
+  assert.equal(session.get('recovery'), 'newest');
+  context.liveRecoveryBackend = 'local';
+  sessionQuota = true;
+  assert.equal(context.saveLiveRecovery(), false);
+  assert.equal(context.liveBlocked, true);
+  assert.match(context.notice[0], /download.*recovery/i);
+  assert.equal(context.liveRecoverySnapshot.game.life, 19);
+  assert.doesNotMatch(JSON.stringify(failures), /private data/);
+});
+
+test('live game restores the newer tab recovery before an older local copy', async () => {
+  const key = 'commanderLiveRecovery:alex:tab';
+  const sessionRecovery = JSON.stringify({ revision: 'v1', game: { life: 19 }, undo: [] });
+  const localRecovery = JSON.stringify({ revision: 'v1', game: { life: 20 }, undo: [] });
+  let flushed = false;
+  const context = loadPageFunctions('livegame.js', ['loadLiveSession'], {
+    liveSession: 0, liveSaveTimer: null, liveReady: false, liveBlocked: false, liveDirty: false,
+    liveUser: null, liveRecoverySnapshot: null, liveRecoveryConflict: false, liveRecoveryBackend: 'local',
+    liveSavePromise: null, liveRecoveryKey: '', activeGameState: null, activeGameUndoState: [],
+    liveImportLegacy: {}, liveFindRecovery: {}, knownPlayers: [], knownCommanders: [],
+    clearTimeout() {}, refreshLiveTrackerUi() {}, updateLiveAvailability() {}, setLiveStorageStatus() {},
+    liveRequest: async (path) => path === '/api/live-game'
+      ? { revision: 'v1', game: { life: 40 }, undo: [] } : { players: [], commanders: [] },
+    normalizeActiveGameStateData: (value) => value, loadLocalState: () => ({}), getOtherLiveRecoveryKeys: () => [],
+    sessionStorage: { getItem: (name) => name === 'commanderLiveTabId' ? 'tab' : name === key ? sessionRecovery : null },
+    localStorage: { getItem: (name) => name === key ? localRecovery : null },
+    flushLiveSave: async () => { flushed = true; return true; },
+  });
+  await context.loadLiveSession({ username: 'alex' });
+  assert.equal(context.liveRecoveryBackend, 'session');
+  assert.equal(context.activeGameState.life, 19);
+  assert.equal(context.liveDirty, true);
+  assert.equal(flushed, true);
+});
+
+test('live game saves with tab recovery and keeps it when the server is unavailable', async () => {
+  const session = new Map();
+  let serverAvailable = true;
+  const context = loadPageFunctions('livegame.js', [
+    'reportLiveRecoveryFailure', 'clearLiveRecovery', 'setLiveSavedStatus', 'saveLiveRecovery', 'flushLiveSave',
+  ], {
+    liveRecoveryBackend: 'local', liveRecoveryKey: 'recovery', liveRecoverySnapshot: null, liveBlocked: false,
+    liveReady: true, liveDirty: true, liveSavePromise: null, liveSession: 1, liveRevision: 'v1',
+    liveSaveTimer: null, liveRecoveryConflict: false, liveRefreshPending: false,
+    liveSnapshot: () => ({ revision: 'v1', game: { life: 19 }, undo: [] }), clearTimeout() {},
+    localStorage: {
+      setItem() { throw Object.assign(new Error('quota'), { name: 'QuotaExceededError' }); },
+      removeItem() {},
+    },
+    sessionStorage: { setItem: (key, value) => session.set(key, value), removeItem: (key) => session.delete(key) },
+    window: {}, updateLiveAvailability() {},
+    setLiveStorageStatus: (...args) => { context.notice = args; },
+    liveRequest: async () => { if (!serverAvailable) throw new TypeError('offline'); return { revision: 'v2' }; },
+  });
+  assert.equal(context.saveLiveRecovery(), true);
+  assert.equal(await context.flushLiveSave(), true);
+  assert.equal(context.liveRevision, 'v2');
+  assert.equal(session.has('recovery'), false);
+  assert.match(context.notice[0], /saved.*limited to this tab/i);
+  serverAvailable = false;
+  context.liveDirty = true;
+  assert.equal(context.saveLiveRecovery(), true);
+  assert.equal(await context.flushLiveSave(), false);
+  assert.equal(context.liveDirty, true);
+  assert.equal(context.liveBlocked, true);
+  assert.equal(JSON.parse(session.get('recovery')).game.life, 19);
+  assert.match(context.notice[0], /recovery copy.*this tab/i);
+});
+
+function liveRefreshContext(overrides = {}) {
+  const statuses = [];
+  let renders = 0;
+  const context = loadPageFunctions('livegame.js', ['canRefreshLiveGame', 'refreshLiveGame'], {
+    liveReady: true, liveUser: { username: 'alex' }, liveBlocked: false, liveDirty: false,
+    liveSavePromise: null, liveGameCompletionInFlight: false, liveSetupInFlight: false,
+    liveAuthMismatch: false, liveSourcePromptResolver: null, liveModalResolver: null,
+    liveHoldTimerId: null, liveHoldIntervalId: null, liveRefreshRequest: 0, liveRefreshFailed: false, liveRefreshPending: true,
+    liveSession: 1, liveRevision: 'v1', activeGameState: { life: 40 }, activeGameUndoState: [],
+    liveRecoveryBackend: 'local', liveImportLegacy: {},
+    document: { visibilityState: 'visible' }, acquireWakeLock() {}, releaseWakeLock() {}, Error,
+    normalizeActiveGameStateData: (value) => value, loadLocalState: () => ({}),
+    localStorage: { getItem: () => null }, refreshLiveTrackerUi: () => { renders += 1; },
+    setLiveStorageStatus: (...args) => statuses.push(args),
+    setLiveSavedStatus: () => statuses.push(['saved']),
+    ...overrides,
+  });
+  return { context, statuses, get renders() { return renders; } };
+}
+
+test('live game refresh applies newer server state when the tracker is idle', async () => {
+  const result = liveRefreshContext({
+    liveRequest: async () => ({ revision: 'v2', game: { life: 17 }, undo: [] }),
+  });
+  await result.context.refreshLiveGame();
+  assert.equal(result.renders, 1);
+  assert.equal(result.context.liveRevision, 'v2');
+  assert.equal(result.context.activeGameState.life, 17);
+  assert.match(result.statuses.at(-1)[0], /updated from server/i);
+});
+
+test('live game refresh does not overwrite actions or pending recovery', async () => {
+  let resolve;
+  const result = liveRefreshContext({
+    liveRequest: () => new Promise((done) => { resolve = done; }),
+  });
+  const pending = result.context.refreshLiveGame();
+  result.context.liveDirty = true;
+  result.context.activeGameState = { life: 39 };
+  resolve({ revision: 'v2', game: { life: 17 }, undo: [] });
+  await pending;
+  assert.equal(result.context.activeGameState.life, 39);
+  assert.equal(result.context.liveRevision, 'v1');
+  assert.equal(result.renders, 0);
+
+  result.context.liveDirty = false;
+  result.context.liveModalResolver = () => {};
+  resolve = null;
+  await result.context.refreshLiveGame();
+  assert.equal(resolve, null);
+});
+
+test('live game refresh leaves an action alone if a prompt opens during the request', async () => {
+  let resolve;
+  const result = liveRefreshContext({ liveRequest: () => new Promise((done) => { resolve = done; }) });
+  const pending = result.context.refreshLiveGame();
+  result.context.liveSourcePromptResolver = () => {};
+  resolve({ revision: 'v2', game: { life: 17 }, undo: [] });
+  await pending;
+  assert.equal(result.context.activeGameState.life, 40);
+  assert.equal(result.context.liveRevision, 'v1');
+  assert.equal(result.renders, 0);
+});
+
+test('a live game refresh deferred by a save resumes after the save completes', async () => {
+  let refreshed = 0;
+  const context = loadPageFunctions('livegame.js', ['flushLiveSave'], {
+    liveReady: true, liveDirty: true, liveBlocked: false, liveSavePromise: null,
+    liveSession: 1, liveSaveTimer: null, liveRevision: 'v1', liveRefreshPending: true,
+    liveSnapshot: () => ({ revision: 'v1', game: { life: 19 }, undo: [] }),
+    liveRequest: async () => ({ revision: 'v2' }), clearTimeout() {}, clearLiveRecovery() {},
+    setLiveSavedStatus() {}, refreshLiveGame: () => { refreshed += 1; },
+  });
+  assert.equal(await context.flushLiveSave(), true);
+  assert.equal(refreshed, 1);
+});
+
+test('live game refresh can show a completed game without losing legacy import availability', async () => {
+  let released = 0;
+  let acquired = 0;
+  const result = liveRefreshContext({
+    liveRequest: async () => ({ revision: 'v2', game: null, undo: [] }),
+    loadLocalState: () => ({ activeGame: { id: 'legacy' } }),
+    releaseWakeLock: () => { released += 1; }, acquireWakeLock: () => { acquired += 1; },
+  });
+  await result.context.refreshLiveGame();
+  assert.equal(result.context.activeGameState, null);
+  assert.equal(result.context.liveImportLegacy.hidden, false);
+  assert.equal(released, 1);
+  result.context.liveRefreshPending = true;
+  result.context.liveRequest = async () => ({ revision: 'v3', game: { life: 30 }, undo: [] });
+  await result.context.refreshLiveGame();
+  assert.equal(result.context.activeGameState.life, 30);
+  assert.equal(acquired, 1);
+  const view = loadPageFunctions('livegame.js', ['renderLiveGameStatus'], {
+    liveActiveCard: {}, activeGameState: null, liveGameStatus: {}, liveUndoButton: {}, liveTurnTracker: { hidden: false },
+    updateLiveTableModeClass() {}, renderLivePlayerGrid() {}, renderLiveEventLog() {},
+  });
+  view.renderLiveGameStatus();
+  assert.equal(view.liveTurnTracker.hidden, true);
+});
+
+test('live game refresh ignores older responses and reports failures', async () => {
+  const requests = [];
+  const result = liveRefreshContext({
+    liveRequest: () => new Promise((resolve, reject) => requests.push({ resolve, reject })),
+  });
+  const older = result.context.refreshLiveGame();
+  const newer = result.context.refreshLiveGame();
+  requests[1].resolve({ revision: 'v2', game: { life: 17 }, undo: [] });
+  await newer;
+  requests[0].resolve({ revision: 'v3', game: { life: 10 }, undo: [] });
+  await older;
+  assert.equal(result.context.activeGameState.life, 17);
+  assert.equal(result.context.liveRevision, 'v2');
+  result.context.liveRefreshPending = true;
+  const failed = result.context.refreshLiveGame();
+  requests[2].reject(new Error('offline'));
+  await failed;
+  assert.equal(result.context.activeGameState.life, 17);
+  assert.match(result.statuses.at(-1)[0], /unable to refresh.*offline/i);
+  result.context.liveRefreshPending = true;
+  const retried = result.context.refreshLiveGame();
+  requests[3].resolve({ revision: 'v2', game: { life: 17 }, undo: [] });
+  await retried;
+  assert.equal(result.context.liveRefreshFailed, false);
+  assert.deepEqual(result.statuses.at(-1), ['saved']);
+});
+
+test('live game refresh preserves the displayed game for an invalid response', async () => {
+  const result = liveRefreshContext({ liveRequest: async () => ({ revision: 'v2', game: {}, undo: null }) });
+  await result.context.refreshLiveGame();
+  assert.equal(result.context.activeGameState.life, 40);
+  assert.equal(result.context.liveRevision, 'v1');
+  assert.match(result.statuses.at(-1)[0], /invalid live game/i);
+});
+
+test('live game retains pending changes across authentication events', () => {
+  const calls = [];
+  const context = loadPageFunctions('livegame.js', ['handleLiveAuthentication'], {
+    liveUser: { username: 'alex' }, liveReady: true, liveDirty: true, liveBlocked: true,
+    liveSavePromise: null, liveGameCompletionInFlight: false, liveRecoveryConflict: false,
+    liveAuthMismatch: false, liveRecoverySnapshot: null, liveSession: 1, liveUseServer: {},
+    liveSnapshot: () => ({ game: { life: 19 } }),
+    setLiveStorageStatus: (...args) => calls.push(args), updateLiveAvailability() {},
+    refreshLiveGame() {},
+    loadLiveSession: (user) => calls.push(['load', user]),
+  });
+  context.handleLiveAuthentication({ detail: { user: { username: 'alex' } } });
+  assert.deepEqual(calls, []);
+  context.handleLiveAuthentication({ detail: { user: null } });
+  assert.equal(context.liveAuthMismatch, true);
+  assert.equal(context.liveRecoverySnapshot.game.life, 19);
+  assert.match(calls[0][0], /download.*recovery/i);
+  context.handleLiveAuthentication({ detail: { user: { username: 'other' } } });
+  assert.equal(calls.length, 1);
+  context.handleLiveAuthentication({ detail: { user: { username: 'alex' } } });
+  assert.equal(context.liveAuthMismatch, false);
+  assert.match(calls[1][0], /retry saving/i);
+  assert.equal(context.liveDirty, true);
+});
+
+test('same-account authentication refreshes the current live game', () => {
+  let refreshed = 0;
+  const context = loadPageFunctions('livegame.js', ['handleLiveAuthentication'], {
+    liveUser: { username: 'alex' }, liveReady: true, liveAuthMismatch: false,
+    refreshLiveGame: () => { refreshed += 1; },
+  });
+  context.handleLiveAuthentication({ detail: { user: { username: 'alex' } } });
+  assert.equal(refreshed, 1);
+});
+
+test('authentication changes preserve an existing conflicting recovery copy', () => {
+  const context = loadPageFunctions('livegame.js', ['handleLiveAuthentication'], {
+    liveUser: { username: 'alex' }, liveReady: true, liveDirty: false, liveBlocked: true,
+    liveSavePromise: null, liveGameCompletionInFlight: false, liveRecoveryConflict: true,
+    liveAuthMismatch: false, liveRecoverySnapshot: { game: { life: 19 } }, liveSession: 1, liveUseServer: {},
+    liveSnapshot: () => ({ game: { life: 40 } }),
+    setLiveStorageStatus() {}, updateLiveAvailability() {}, loadLiveSession() {},
+  });
+  context.handleLiveAuthentication({ detail: { user: null } });
+  context.handleLiveAuthentication({ detail: { user: null } });
+  assert.equal(context.liveRecoverySnapshot.game.life, 19);
+});
+
 test('commander stats initializes before app.js and displays login status safely', () => {
   const cell = { textContent: '' };
   const table = { innerHTML: '', querySelector: () => cell, addEventListener() {} };
@@ -314,12 +657,16 @@ test('page-exit flushing preserves local decks while server edits are staged sep
   const cleared = [];
   const app = loadFunctions(['flushQueuedDeckPersist', 'flushStateForPageExit'], {
     localStateHydrated: true, pageExitFlushStamp: 0, appState: state,
+    initialAuditState: { decks: [] }, buildPersistedAppStatePayload: (value) => value,
     decksPersistTimer: null, persistLocalState: (value) => saved.push(value),
     saveTrackerLookupCache: () => {}, clearTimeout: (timer) => cleared.push(timer),
   });
   app.flushStateForPageExit({ force: true });
   assert.equal(saved.length, 1);
   assert.equal(saved[0].decks[0].name, 'Browser copy');
+  app.initialAuditState = state;
+  app.flushStateForPageExit({ force: true });
+  assert.equal(saved.length, 1);
   app.decksPersistTimer = 7;
   app.flushStateForPageExit({ force: true });
   assert.equal(saved.length, 2);

@@ -72,6 +72,8 @@
   const dialogLogout = dialog.querySelector('.auth-password-logout');
   let busy = false;
   let requiredChange = false;
+  let resolvedUser = null;
+  let authAnnounced = false;
 
   function setBusy(value) {
     busy = value;
@@ -96,8 +98,9 @@
     }
   }
 
-  function showUser(user, sessionResolved = true) {
-    if (sessionResolved) window.CommanderAudit?.setUser(user);
+  function showUser(user) {
+    resolvedUser = user;
+    window.CommanderAudit?.setUser(user);
     const signedIn = Boolean(user);
     username.hidden = signedIn;
     password.hidden = signedIn;
@@ -119,7 +122,20 @@
   }
 
   function announce(user) {
+    authAnnounced = true;
     window.dispatchEvent(new CustomEvent('commander:auth', { detail: { user: user?.mustChangePassword ? null : user } }));
+  }
+
+  function authResponseReference(response) {
+    const ray = response.headers.get('cf-ray') || '';
+    return /^[a-f0-9]{16,32}-[a-z]{3}$/i.test(ray) ? `; reference ${ray}` : '';
+  }
+
+  function invalidAuthResponse(response) {
+    const metadata = { reason: 'invalid-response', target: 'authentication' };
+    if (response.status >= 400 && response.status <= 599) metadata.status = response.status;
+    window.CommanderAudit?.failure('network', metadata);
+    return new Error(`Login service returned an unexpected response (HTTP ${response.status}${authResponseReference(response)}). Try again.`);
   }
 
   async function request(path, options = {}) {
@@ -128,10 +144,22 @@
     try {
       data = await response.json();
     } catch (error) {
-      if (error instanceof SyntaxError) throw new Error('Login service returned an invalid response.');
+      if (error instanceof SyntaxError) throw invalidAuthResponse(response);
       throw error;
     }
-    if (!response.ok) throw new Error(data.error || 'Login request failed.');
+    if (!response.ok) {
+      const message = typeof data?.error === 'string' ? data.error : 'Login request failed.';
+      throw new Error(response.status >= 500 ? `${message} (HTTP ${response.status}${authResponseReference(response)})` : message);
+    }
+    if (['/api/auth/session', '/api/auth/login', '/api/auth/password', '/api/auth/logout'].includes(path)) {
+      const user = data && typeof data === 'object' && !Array.isArray(data) ? data.user : undefined;
+      if ((path === '/api/auth/logout' && user !== null)
+        || (user === null && !['/api/auth/session', '/api/auth/logout'].includes(path)) || (user !== null
+        && (!user || typeof user !== 'object' || Array.isArray(user)
+          || typeof user.username !== 'string' || typeof user.displayName !== 'string'))) {
+        throw invalidAuthResponse(response);
+      }
+    }
     return data;
   }
 
@@ -143,9 +171,10 @@
       showUser(user);
       announce(user);
     } catch (error) {
-      showUser(null, false);
-      announce(null);
-      status.textContent = 'Login service is unavailable. Open the app through its web server.';
+      if (!authAnnounced) announce(null);
+      const detail = error instanceof TypeError ? 'Cannot reach the login service. Check your connection and try again.'
+        : error instanceof Error ? error.message : 'Login service is unavailable. Try again.';
+      status.textContent = resolvedUser ? `Unable to verify the current login. ${detail}` : detail;
     } finally {
       setBusy(false);
     }
