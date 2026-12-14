@@ -200,6 +200,7 @@
       'card-commander-legality': 'The selected card is not legal as a commander.',
       'card-commander-pairing': 'The selected commanders are not a valid pairing.',
       connection: 'The browser could not complete the request. The service, network, or browser connection may be unavailable.',
+      'invalid-response': 'The login service returned an unexpected response. Check the HTTP status and Worker logs.',
       'audit-unavailable': 'The server could not save the original failure to the audit database.',
       'login-invalid': 'The username and password did not match a valid account.',
       'admin-required': 'The page requires an administrator session.',

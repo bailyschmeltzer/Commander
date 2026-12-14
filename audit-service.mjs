@@ -48,7 +48,7 @@ const FAILURE_REASONS = {
     'card-commander-pairing',
   ],
   storage: ['storage-quota', 'storage-blocked', 'storage-unavailable', 'storage-error'],
-  network: ['connection', 'http', 'audit-unavailable'],
+  network: ['connection', 'http', 'audit-unavailable', 'invalid-response'],
   'app-error': ['read-only', 'app-reported'],
   'client-error': ['script-error', 'promise-rejection', 'image-load', 'script-load', 'style-load', 'resource-load'],
 };
@@ -203,10 +203,15 @@ export async function recordServerFailure(db, request, status, player, attempted
     : path.startsWith('/api/audit/') || path.startsWith('/api/admin/') ? 'Server: audit'
       : path.startsWith('/api/games') ? 'Server: history'
       : path.startsWith('/api/stats/') ? 'Server: player stats'
+      : path === '/api/deck-cards' ? 'Server: card search'
+      : path.startsWith('/api/decks') ? 'Server: decks'
+      : path.startsWith('/api/live-game') ? 'Server: live game'
       : `Server: ${pageName(path)}`;
-  const target = action === 'authentication' ? 'authentication'
+  const target = path.startsWith('/api/auth/') ? 'authentication'
     : path.startsWith('/admin-logs') ? 'admin'
       : path.startsWith('/api/admin/') || path.startsWith('/api/audit/') ? 'audit'
+        : path === '/api/deck-cards' ? 'card-search'
+          : path.startsWith('/api/decks') ? 'deck-editor'
         : ['/api/state', '/api/deck-cards-bulk'].includes(path) ? 'playtester' : 'local';
   const reason = action === 'authentication' && status === 401 ? 'login-invalid'
     : (target === 'admin' || (target === 'audit' && path.startsWith('/api/admin/'))) && status === 403 ? 'admin-required'

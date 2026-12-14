@@ -807,6 +807,14 @@ async function handleRequest(request, env, context) {
         return json({ error: 'Live game storage is unavailable.' }, 503);
       }
       if (isRecords) return json({ error: 'Records are unavailable.' }, 503);
+      if (isDeckCards) {
+        console.error('Deck card service error:', error);
+        return json({ error: 'Deck card service is unavailable.' }, 503);
+      }
+      if (url.pathname === '/api/decks' || isDeckDetail || isDeckHistory || isDeckOwners) {
+        console.error('Deck service error:', error);
+        return json({ error: 'Deck service is unavailable.' }, 503);
+      }
       console.error(isGameRead ? 'Game history error:' : isAuditRead || isAuditWrite ? 'Audit service error:' : 'Identity service error:', error);
       if (isGameRead || isGameWrite) return json({ error: 'Game history is unavailable.' }, 503);
       return json({ error: isAuditRead || isAuditWrite ? 'Audit service is unavailable.' : 'Login service is unavailable.' }, 503);

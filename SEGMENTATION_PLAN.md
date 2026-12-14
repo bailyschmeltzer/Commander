@@ -127,6 +127,15 @@ Unsaved changes are kept in a browser recovery copy when possible; conflicts do
 not overwrite the server game. Download the recovery copy before choosing the
 server version if it is needed. Older browser-local games can be restored
 explicitly when there is no active server game; the original copy is retained.
+If local storage is full, Live Tracker uses a recovery copy in tab-scoped session
+storage when available. It survives a reload in that tab, but not closing the
+tab; the page warns about this limitation. If neither storage area is available,
+the game remains in memory and offers a recovery download and retry. Existing
+browser data is not deleted to free space. A temporary session-check failure
+does not reset the live game; if the signed-in account changes with pending
+changes, download the recovery copy or return to the original account to retry.
+Returning to Live Tracker refreshes the server game after any in-progress action
+or save finishes; it never replaces pending local changes with a refresh response.
 The undo history is shortened as needed to fit the request size limit. Browser
 storage can be cleared or unavailable, so it is not a guaranteed backup.
 Editing a completed History game requires its current revision. A conflicting
@@ -423,7 +432,11 @@ type, and attempted character count for writes. Raw keys and values are not
 recorded. A quota error can also prevent audit events from being queued on disk;
 keep the page open while they are sent. The Deck Builder keeps its selected-card
 preview in memory rather than repeatedly writing it to browser storage; saved
-decks and browser-only recovery data are unchanged.
+decks and browser-only recovery data are unchanged. Page exit does not rewrite
+unchanged browser state, but pending edits are still flushed.
+Unexpected login responses show the HTTP status and a Cloudflare reference when
+available, without recording response bodies or credentials. Server failure logs
+identify authentication, deck storage, and card-search services separately.
 Older events cannot recover details that were never logged.
 
 The game tracker caches player and commander options separately from the local

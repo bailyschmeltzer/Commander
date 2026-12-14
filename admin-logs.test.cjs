@@ -14,6 +14,7 @@ test('older failed requests receive understandable explanations', () => {
   assert.match(context.failureExplanation({ action: 'request', source: 'Server: other', detail: 'Request failed (HTTP 404)' }), /not found/);
   assert.match(context.failureExplanation({ metadata: { reason: 'image-load' } }), /image failed to load/i);
   assert.match(context.failureExplanation({ metadata: { reason: 'promise-rejection' } }), /asynchronous operation/i);
+  assert.match(context.failureExplanation({ metadata: { reason: 'invalid-response' } }), /login service returned an unexpected response/i);
 });
 
 test('browser error details show the safe error type and source location', () => {

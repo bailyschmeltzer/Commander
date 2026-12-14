@@ -57,6 +57,46 @@ function environment(db) {
   };
 }
 
+test('server failures identify the affected authentication and deck services', async () => {
+  const { recordServerFailure, validateClientEvents } = await import('./audit-service.mjs');
+  const db = database();
+  for (const path of ['/api/auth/session', '/api/deck-cards?name=private-card', '/api/decks/detail?id=private-id']) {
+    await recordServerFailure(db, new Request(`https://example.test${path}`), 503, null);
+  }
+  const events = db.sqlite.prepare(`SELECT e.source, d.context FROM audit_events e
+    JOIN audit_event_details d ON d.event_id = e.id ORDER BY e.rowid`).all();
+  assert.deepEqual(events.map((event) => event.source), ['Server: authentication', 'Server: card search', 'Server: decks']);
+  assert.deepEqual(events.map((event) => JSON.parse(event.context).target), ['authentication', 'card-search', 'deck-editor']);
+  assert.doesNotMatch(JSON.stringify(events), /private-card|private-id/);
+  const client = {
+    id: randomUUID(), occurredAt: new Date().toISOString(), result: 'failed', action: 'network',
+    actor: 'alex', page: '/index.html', entityId: '',
+    metadata: { reason: 'invalid-response', target: 'authentication', status: 502 },
+  };
+  assert.ok(validateClientEvents([client], { username: 'alex' }));
+});
+
+test('deck service failures are not mislabeled as login failures', async () => {
+  const { default: worker } = await import('./auth-worker.mjs');
+  const db = database();
+  const env = { ...environment(db), GAMES_DB: { prepare() { throw new Error('synthetic database failure'); } } };
+  const originalError = console.error;
+  console.error = () => {};
+  try {
+    for (const [path, message] of [
+      ['/api/auth/session', /Login service is unavailable/],
+      ['/api/deck-cards', /Deck card service is unavailable/],
+      ['/api/decks/detail', /Deck service is unavailable/],
+    ]) {
+      const response = await request(worker, env, path);
+      assert.equal(response.status, 503);
+      assert.match((await response.json()).error, message);
+    }
+  } finally {
+    console.error = originalError;
+  }
+});
+
 async function request(worker, env, path, options = {}) {
   return worker.fetch(new Request(`https://example.test${path}`, options), env);
 }

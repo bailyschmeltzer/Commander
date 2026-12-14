@@ -950,6 +950,11 @@ function flushStateForPageExit({ force = false } = {}) {
 
   pageExitFlushStamp = now;
 
+  if (!decksPersistTimer && initialAuditState
+    && JSON.stringify(buildPersistedAppStatePayload(appState)) === JSON.stringify(initialAuditState)) {
+    saveTrackerLookupCache();
+    return;
+  }
   flushQueuedDeckPersist({ force: true });
   saveTrackerLookupCache();
 }
