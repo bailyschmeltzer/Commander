@@ -84,7 +84,7 @@ function closeCardImageModal() {
   }
 
   cardImageModal.hidden = true;
-  cardImageModalImg.src = '';
+  cardImageModalImg.removeAttribute('src');
   cardImageModalImg.alt = 'Card image';
 }
 

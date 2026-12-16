@@ -421,6 +421,72 @@ test('Commander ban list follows Scryfall banned results and rejects invalid res
     Response.json({ has_more: false, data: [{ name: 'Sol Ring', legalities: { commander: 'legal' } }] })), /invalid Commander ban list/);
 });
 
+test('deck card cache reuses successful public data and preserves upstream failures', async () => {
+  const { default: worker } = await import('./auth-worker.mjs');
+  const db = database();
+  const env = {
+    SESSION_SECRET: 'test-secret-with-more-than-thirty-two-bytes',
+    AUTH_PLAYERS_BASE64: Buffer.from(JSON.stringify([{ username: 'alex', displayName: 'Alex' }])).toString('base64url'),
+    AUDIT_DB: db, GAMES_DB: db, ASSETS: { fetch: async () => new Response('asset') },
+    LOGIN_RATE_LIMITER: { limit: async () => ({ success: true }) },
+  };
+  const call = (path, init) => worker.fetch(new Request(`https://example.test${path}`, init), env);
+  const cookie = await finishLogin(call, await call('/api/auth/login', {
+    method: 'POST', headers: { Origin: 'https://example.test', 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.1' },
+    body: JSON.stringify({ username: 'alex', password: 'commander-alex' }),
+  }));
+  const originalFetch = globalThis.fetch;
+  const originalCaches = globalThis.caches;
+  const entries = new Map();
+  let requests = 0;
+  try {
+    globalThis.caches = { default: {
+      match: async (key) => entries.get(key)?.clone(),
+      put: async (key, response) => { entries.set(key, response.clone()); },
+    } };
+    globalThis.fetch = async (url) => {
+      requests += 1;
+      if (String(url).includes('Limited')) return new Response('', { status: 429 });
+      if (String(url).includes('Unavailable')) return new Response('', { status: 503 });
+      return Response.json({ object: 'card', name: 'Test', color_identity: [], legalities: { commander: 'legal' } });
+    };
+    const headers = { Cookie: cookie };
+    const path = '/api/deck-cards?mode=card&name=Test';
+    const first = await call(path, { headers });
+    assert.equal(first.status, 200);
+    assert.equal((await first.json()).card.name, 'Test');
+    const second = await call(path, { headers });
+    assert.equal((await second.json()).card.name, 'Test');
+    assert.equal(second.headers.get('Cache-Control'), 'no-store');
+    assert.equal(requests, 1);
+    assert.equal([...entries.values()][0].headers.get('Cache-Control'), 'public, max-age=86400');
+    assert.equal((await call(path)).status, 401);
+    for (let i = 0; i < 2; i += 1) {
+      const limited = await call('/api/deck-cards?mode=card&name=Limited', { headers });
+      assert.equal(limited.status, 429);
+      assert.equal(limited.headers.get('Retry-After'), '30');
+      assert.match((await limited.json()).error, /rate-limiting/);
+    }
+    assert.equal(requests, 2);
+    assert.equal((await call(path, { headers })).status, 200);
+    const bulk = await call('/api/deck-cards', {
+      method: 'POST', headers: { ...headers, Origin: 'https://example.test', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ names: ['Test'] }),
+    });
+    assert.equal(bulk.status, 429);
+    assert.equal(requests, 2);
+    entries.delete('https://example.test/__card_cache/scryfall-cooldown');
+    const unavailable = await call('/api/deck-cards?mode=card&name=Unavailable', { headers });
+    assert.equal(unavailable.status, 502);
+    const details = db.sqlite.prepare("SELECT context FROM audit_event_details WHERE json_extract(context, '$.upstreamStatus') = 503").get();
+    assert.equal(JSON.parse(details.context).upstreamStatus, 503);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalCaches === undefined) delete globalThis.caches;
+    else globalThis.caches = originalCaches;
+  }
+});
+
 test('recommendation searches validate inputs, constrain legality and identity, and surface Scryfall errors', async () => {
   const { searchDeckRecommendations } = await import('./deck-cards-service.mjs');
   const { ScryfallError } = await import('./commanders-service.mjs');

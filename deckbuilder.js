@@ -23,7 +23,14 @@
   async function deckBuilderRequest(url, options = {}) {
     const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store', ...options });
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error || 'Deck service unavailable.');
+    if (!response.ok) {
+      const error = new Error(data.error || 'Deck service unavailable.');
+      error.status = response.status;
+      if (response.status === 429 && (url.startsWith('/api/deck-cards') || url.startsWith('/api/cards/autocomplete'))) {
+        deckBuilderCardBlockedUntil = Date.now() + 30000;
+      }
+      throw error;
+    }
     return data;
   }
 
@@ -36,7 +43,12 @@
   }
 
   async function fetchDeckSearchResultsList(query) {
+    const key = String(query || '').trim().toLowerCase();
+    if (deckBuilderSearchCache.has(key)) return deckBuilderSearchCache.get(key);
+    if (Date.now() < deckBuilderCardBlockedUntil) throw new Error('Scryfall is rate-limiting requests. Wait 30 seconds before trying again.');
     const { names } = await deckBuilderRequest(`/api/cards/autocomplete?q=${encodeURIComponent(query)}`);
+    if (!Array.isArray(names)) throw new Error('Invalid card search response.');
+    deckBuilderSearchCache.set(key, names);
     return names;
   }
 
@@ -48,16 +60,18 @@
     return card;
   }
 
-  function deckBuilderCardRequest(url, options) {
+  function deckBuilderCardRequest(url, options, isCurrent = () => true) {
     const task = deckBuilderCardRequestQueue.then(async () => {
+      if (!isCurrent()) throw new DOMException('Search superseded.', 'AbortError');
       if (Date.now() < deckBuilderCardBlockedUntil) throw new Error('Scryfall is rate-limiting requests. Wait 30 seconds before trying again.');
       const delay = Math.max(0, 500 - (Date.now() - deckBuilderLastCardRequest));
       if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+      if (!isCurrent()) throw new DOMException('Search superseded.', 'AbortError');
       deckBuilderLastCardRequest = Date.now();
       try {
         return await deckBuilderRequest(url, options);
       } catch (error) {
-        if (error instanceof Error && error.message.includes('(429)')) {
+        if (error instanceof Error && error.status === 429) {
           deckBuilderCardBlockedUntil = Date.now() + 30000;
         }
         throw error;
@@ -1795,13 +1809,14 @@
     deckBuilderTokenSearchResults.hidden = false;
   }
 
-  async function fetchTokenSearchResultsList(query) {
+  async function fetchTokenSearchResultsList(query, requestId) {
     const normalizedQuery = String(query || '').trim().toLowerCase();
     if (!normalizedQuery) {
       return [];
     }
 
-    const { names } = await deckBuilderCardRequest(`/api/deck-cards?mode=tokens&q=${encodeURIComponent(query)}`);
+    const { names } = await deckBuilderCardRequest(`/api/deck-cards?mode=tokens&q=${encodeURIComponent(query)}`, undefined,
+      () => requestId === deckBuilderTokenSearchRequestId);
     return names;
   }
 
@@ -1822,7 +1837,7 @@
     setDeckBuilderTokenSearchStatus(`Searching token cards for ${normalizedQuery}...`, 'neutral');
 
     try {
-      const results = await fetchTokenSearchResultsList(normalizedQuery);
+      const results = await fetchTokenSearchResultsList(normalizedQuery, requestId);
       if (requestId !== deckBuilderTokenSearchRequestId) {
         return;
       }
@@ -1844,6 +1859,7 @@
   }
 
   function queueDeckBuilderTokenSearch(query) {
+    deckBuilderTokenSearchRequestId += 1;
     if (deckBuilderTokenSearchTimer) {
       clearTimeout(deckBuilderTokenSearchTimer);
     }

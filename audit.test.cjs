@@ -429,6 +429,57 @@ test('browser queues changes and retries delivery without losing event ids', asy
   assert.ok(validateClientEvents([sent[11]], { username: 'alex' }));
 });
 
+test('repeated status renders do not flood logs and card failures identify their source', () => {
+  const events = [];
+  let observe;
+  class FakeElement {
+    constructor(id) {
+      this.id = id;
+      this.textContent = '';
+      this.hidden = false;
+      this.isError = true;
+      this.classList = { contains: () => this.isError };
+    }
+    closest(selector) {
+      if (selector === '[hidden]') return this.hidden ? this : null;
+      return this.isError ? this : null;
+    }
+  }
+  const window = {
+    crypto: { randomUUID }, fetch: async () => {}, setTimeout: () => 1,
+    addEventListener() {},
+  };
+  const context = vm.createContext({
+    window, crypto: window.crypto,
+    document: { documentElement: {}, addEventListener() {} },
+    localStorage: { setItem: (key, value) => events.push(JSON.parse(value)) },
+    location: { pathname: '/deckbuilder.html', href: 'https://example.test/deckbuilder.html', origin: 'https://example.test' },
+    MutationObserver: class { constructor(callback) { observe = callback; } observe() {} },
+    Element: FakeElement, URL, TextEncoder, console,
+  });
+  vm.runInContext(fs.readFileSync('audit.js', 'utf8'), context);
+  const image = new FakeElement('deck-builder-image-status');
+  image.textContent = 'Private image failure';
+  image.hidden = true;
+  observe([{ target: image, type: 'childList' }]);
+  assert.equal(events.length, 0);
+  image.hidden = false;
+  observe([{ target: image, type: 'attributes' }]);
+  observe([{ target: image, type: 'childList' }]);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].metadata.target, 'card-image');
+  assert.doesNotMatch(JSON.stringify(events), /Private image failure/);
+  image.isError = false;
+  observe([{ target: image, type: 'attributes' }]);
+  image.isError = true;
+  observe([{ target: image, type: 'attributes' }]);
+  assert.equal(events.length, 2);
+  const recommendation = new FakeElement('deck-builder-recommendation-status');
+  recommendation.textContent = 'Unable to search';
+  observe([{ target: recommendation, type: 'childList' }]);
+  assert.equal(events[2].metadata.target, 'card-search');
+});
+
 test('live game validation records specific safe reasons through the audit pipeline', async () => {
   const liveSource = fs.readFileSync('livegame.js', 'utf8');
   const modalSource = fs.readFileSync('shared-live-modal.js', 'utf8');

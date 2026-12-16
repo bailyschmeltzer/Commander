@@ -74,10 +74,14 @@ are not deleted.
 The library reads a compact readiness status saved with each deck revision; it
 does not load full deck records for the listing. The status checks card count,
 duplicates, saved ban flags and color identity. Ban flags in the library reflect
-saved card data and may be outdated. The Deck Builder checks Scryfall's current
+saved card data and may be outdated. The Deck Builder checks Scryfall's
 Commander ban list when opened, without changing saved decks. If the check
 fails, it reports that banned cards cannot be verified. Missing or negative
 saved legality metadata alone does not mark a card as banned.
+Successful card searches and the ban list can be cached at each Cloudflare
+data center for up to 24 hours. After a Scryfall 429, that data center pauses
+uncached deck-card and autocomplete requests for 30 seconds; cached results
+remain available. This reduces traffic but does not coordinate across data centers.
 
 After applying the updated schema to an existing database, run
 `npm run decks:backfill` locally to calculate statuses for existing decks.

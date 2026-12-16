@@ -254,6 +254,7 @@
       };
       if (metadata.target) append(`Location: ${targets[metadata.target] || 'Unknown service'}`);
       if (metadata.status) append(`HTTP status: ${metadata.status}`);
+      if (metadata.upstreamStatus) append(`Scryfall HTTP status: ${metadata.upstreamStatus}`);
       if (metadata.field) append(`Field: ${metadata.field}`);
       if (metadata.errorType) append(`Error type: ${metadata.errorType}`);
       if (metadata.operation) append(`Operation: ${metadata.operation}`);

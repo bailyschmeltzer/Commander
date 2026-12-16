@@ -8,7 +8,12 @@ let keywordCache = null;
 
 const text = (value) => String(value ?? '').trim();
 
-export class ScryfallError extends Error {}
+export class ScryfallError extends Error {
+  constructor(message, upstreamStatus = null) {
+    super(message);
+    this.upstreamStatus = upstreamStatus;
+  }
+}
 
 export function normalizeIdentity(identity) {
   const value = text(identity).toLowerCase();
@@ -86,7 +91,12 @@ export async function scryfallJson(fetchImpl, url, options = {}) {
     throw new ScryfallError('Unable to reach Scryfall.');
   }
   if (response.status === 404) return null;
-  if (!response.ok) throw new ScryfallError(`Scryfall request failed (${response.status}).`);
+  if (!response.ok) {
+    const message = response.status === 429
+      ? 'Scryfall is rate-limiting requests. Wait 30 seconds before trying again.'
+      : `Scryfall request failed (${response.status}).`;
+    throw new ScryfallError(message, response.status);
+  }
   return response.json();
 }
 

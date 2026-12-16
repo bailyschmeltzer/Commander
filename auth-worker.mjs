@@ -28,6 +28,65 @@ function json(body, status = 200, headers = {}) {
   return Response.json(body, { status, headers: { 'Cache-Control': 'no-store', ...headers } });
 }
 
+async function cachedCardResponse(request, load) {
+  const cache = globalThis.caches?.default;
+  if (!cache) return load();
+  const key = new URL(request.url);
+  key.pathname = `/__card_cache${key.pathname}`;
+  let cached;
+  if (request.method === 'GET') {
+    try {
+      cached = await cache.match(key.toString());
+    } catch (error) {
+      console.error('Card cache read failed:', error);
+    }
+  }
+  if (cached) {
+    const headers = new Headers(cached.headers);
+    headers.set('Cache-Control', 'no-store');
+    return new Response(cached.body, { status: cached.status, headers });
+  }
+  const cooldownKey = new URL('/__card_cache/scryfall-cooldown', request.url).toString();
+  try {
+    if (await cache.match(cooldownKey)) {
+      throw new ScryfallError('Scryfall is rate-limiting requests. Wait 30 seconds before trying again.', 429);
+    }
+  } catch (error) {
+    if (error instanceof ScryfallError) throw error;
+    console.error('Card cache cooldown read failed:', error);
+  }
+  let response;
+  try {
+    response = await load();
+  } catch (error) {
+    if (error instanceof ScryfallError && error.upstreamStatus === 429) {
+      try {
+        await cache.put(cooldownKey, new Response('rate-limited', { headers: { 'Cache-Control': 'public, max-age=30' } }));
+      } catch (cacheError) {
+        console.error('Card cache cooldown write failed:', cacheError);
+      }
+    }
+    throw error;
+  }
+  if (request.method === 'GET' && response.status === 200) {
+    const headers = new Headers(response.headers);
+    headers.set('Cache-Control', 'public, max-age=86400');
+    try {
+      await cache.put(key.toString(), new Response(response.clone().body, { status: response.status, headers }));
+    } catch (error) {
+      console.error('Card cache write failed:', error);
+    }
+  }
+  return response;
+}
+
+function scryfallErrorResponse(error, context) {
+  context.upstreamStatus = error.upstreamStatus;
+  return error.upstreamStatus === 429
+    ? json({ error: error.message }, 429, { 'Retry-After': '30' })
+    : json({ error: error.message }, 502);
+}
+
 function base64url(bytes) {
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
@@ -383,34 +442,38 @@ async function handleRequest(request, env, context) {
             if (request.headers.get('Origin') !== url.origin) return json({ error: 'Invalid request origin.' }, 403);
             if (!(request.headers.get('Content-Type') || '').toLowerCase().startsWith('application/json')) return json({ error: 'Expected JSON.' }, 415);
             const body = await readJsonBody(request, 131072);
-            const result = await fetchDeckCollection(body?.names);
-            return result.error ? json(result, 400) : json(result);
+            return await cachedCardResponse(request, async () => {
+              const result = await fetchDeckCollection(body?.names);
+              return result.error ? json(result, 400) : json(result);
+            });
           }
           if (request.method !== 'GET') return json({ error: 'Method not allowed.' }, 405, { Allow: 'GET, POST' });
-          const mode = url.searchParams.get('mode');
-          let result;
-          if (mode === 'banned') result = await fetchCommanderBanList();
-          else if (mode === 'card') result = await fetchDeckCard(url.searchParams.get('name'));
-          else if (mode === 'token-card') result = await fetchDeckCard(url.searchParams.get('name'), { token: true });
-          else if (mode === 'tokens') result = await searchDeckTokens(url.searchParams.get('q'));
-          else if (mode === 'art') result = await fetchDeckArts(url.searchParams.get('name'), url.searchParams.get('oracleId'));
-          else if (mode === 'recommendations') result = await searchDeckRecommendations(url.searchParams.get('category'), url.searchParams.get('identity'), url.searchParams.get('page'), {
-            maxPrice: url.searchParams.get('maxPrice'),
-            cardType: url.searchParams.get('cardType'),
-            minManaValue: url.searchParams.get('minManaValue'),
-            maxManaValue: url.searchParams.get('maxManaValue'),
-            rarity: url.searchParams.get('rarity'),
-            excludeGameChangers: url.searchParams.get('excludeGameChangers'),
-            sort: url.searchParams.get('sort'),
-            subtype: url.searchParams.get('subtype'),
-            ability: url.searchParams.get('ability'),
-            commanderThemes: url.searchParams.get('commanderThemes'),
+          return await cachedCardResponse(request, async () => {
+            const mode = url.searchParams.get('mode');
+            let result;
+            if (mode === 'banned') result = await fetchCommanderBanList();
+            else if (mode === 'card') result = await fetchDeckCard(url.searchParams.get('name'));
+            else if (mode === 'token-card') result = await fetchDeckCard(url.searchParams.get('name'), { token: true });
+            else if (mode === 'tokens') result = await searchDeckTokens(url.searchParams.get('q'));
+            else if (mode === 'art') result = await fetchDeckArts(url.searchParams.get('name'), url.searchParams.get('oracleId'));
+            else if (mode === 'recommendations') result = await searchDeckRecommendations(url.searchParams.get('category'), url.searchParams.get('identity'), url.searchParams.get('page'), {
+              maxPrice: url.searchParams.get('maxPrice'),
+              cardType: url.searchParams.get('cardType'),
+              minManaValue: url.searchParams.get('minManaValue'),
+              maxManaValue: url.searchParams.get('maxManaValue'),
+              rarity: url.searchParams.get('rarity'),
+              excludeGameChangers: url.searchParams.get('excludeGameChangers'),
+              sort: url.searchParams.get('sort'),
+              subtype: url.searchParams.get('subtype'),
+              ability: url.searchParams.get('ability'),
+              commanderThemes: url.searchParams.get('commanderThemes'),
+            });
+            else return json({ error: 'Invalid card lookup.' }, 400);
+            return result.error ? json(result, 400) : json(result);
           });
-          else return json({ error: 'Invalid card lookup.' }, 400);
-          return result.error ? json(result, 400) : json(result);
         } catch (error) {
           if (!(error instanceof ScryfallError)) throw error;
-          return json({ error: error.message }, 502);
+          return scryfallErrorResponse(error, context);
         }
       }
       if (isDeckOwners) {
@@ -547,7 +610,9 @@ async function handleRequest(request, env, context) {
         try {
           if (url.pathname === '/api/keywords') return json(await fetchKeywordCatalog(), 200, { 'Cache-Control': 'private, max-age=3600' });
           if (url.pathname === '/api/keywords/reminder') return json(await fetchKeywordReminder(url.searchParams.get('name')), 200, { 'Cache-Control': 'private, max-age=86400' });
-          if (url.pathname === '/api/cards/autocomplete') return json(await autocompleteCardNames(url.searchParams.get('q')), 200, { 'Cache-Control': 'private, max-age=3600' });
+          if (url.pathname === '/api/cards/autocomplete') {
+            return await cachedCardResponse(request, async () => json(await autocompleteCardNames(url.searchParams.get('q')), 200, { 'Cache-Control': 'private, max-age=3600' }));
+          }
           if (url.pathname === '/api/cards/rulings') return json(await fetchCardRulings(url.searchParams.get('name')), 200, { 'Cache-Control': 'private, max-age=3600' });
           const selection = await fetchCommanderSelection({
             mode: url.searchParams.get('mode'),
@@ -561,7 +626,7 @@ async function handleRequest(request, env, context) {
             return json({ error: 'Draft results are unavailable.' }, 503);
           }
           if (!(error instanceof ScryfallError)) throw error;
-          return json({ error: error.message }, 502);
+          return scryfallErrorResponse(error, context);
         }
       }
       if (isAuditRead) {
@@ -842,7 +907,7 @@ export default {
       console.error('Unable to identify failed request:', error);
     }
     try {
-      await recordServerFailure(env.AUDIT_DB, request, response.status, player, context.attemptedUsername);
+      await recordServerFailure(env.AUDIT_DB, request, response.status, player, context.attemptedUsername, context.upstreamStatus);
       return response;
     } catch (error) {
       console.error('Unable to record request failure:', error);
