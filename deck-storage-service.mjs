@@ -89,6 +89,12 @@ async function writeDeck(db, deck, previousRevision, previousOwner, recovery = n
       SELECT ?, ?, ? WHERE ${guard}
       ON CONFLICT(deck_id) DO UPDATE SET revision=excluded.revision, commander_name=excluded.commander_name`)
       .bind(deck.id, revision, summary.secondCommanderName, deck.id, revision, deck.ownerUserId),
+    db.prepare(`INSERT INTO deck_ratings (deck_id, revision, efficiency, bracket, score)
+      SELECT ?, ?, ?, ?, ? WHERE ${guard}
+      ON CONFLICT(deck_id) DO UPDATE SET revision=excluded.revision, efficiency=excluded.efficiency,
+      bracket=excluded.bracket, score=excluded.score`)
+      .bind(deck.id, revision, deck.efficiency ?? null, deck.bracket ?? null, deck.score ?? null,
+        deck.id, revision, deck.ownerUserId),
     ...(recovery ? [
       db.prepare(`DELETE FROM deleted_deck_chunks WHERE deletion_id = ? AND ${guard}`)
         .bind(recovery.deletionId, deck.id, revision, deck.ownerUserId),
@@ -136,6 +142,18 @@ export async function restoreDeckHistory(db, player, input) {
   return writeDeck(db, deck, current.revision, current.deck.ownerUserId);
 }
 
+async function preserveMissingRatings(db, deck, revision) {
+  const missing = ['efficiency', 'bracket', 'score'].filter((key) => !Object.hasOwn(deck, key));
+  if (revision === null || !missing.length) return { deck };
+  const current = await readDeck(db, deck.id);
+  if (current.error) return current;
+  if (current.revision !== revision || current.deck.ownerUserId !== deck.ownerUserId) {
+    return { error: 'Deck is read-only, missing, or changed in another session. Reload before saving.', status: 409 };
+  }
+  const ratings = Object.fromEntries(missing.map((key) => [key, current.deck[key] ?? null]));
+  return { deck: { ...deck, ...ratings } };
+}
+
 export async function saveDeck(db, player, input, players = []) {
   if (!input || !validDeck(input.deck)
     || (input.revision !== null && (typeof input.revision !== 'string' || !REVISION.test(input.revision)))) {
@@ -147,14 +165,18 @@ export async function saveDeck(db, player, input, players = []) {
     const owner = players.find((entry) => entry.username === current.owner_user_id);
     if (!owner) return { error: 'Deck owner is no longer a registered player. Choose a new owner before editing.', status: 409 };
     const deck = { ...input.deck, ownerUserId: owner.username, owner: owner.displayName, updatedAt: new Date().toISOString() };
-    return writeDeck(db, deck, input.revision, owner.username);
+    const preserved = await preserveMissingRatings(db, deck, input.revision);
+    if (preserved.error) return preserved;
+    return writeDeck(db, preserved.deck, input.revision, owner.username);
   }
   const owner = input.revision === null && player.isAdmin
     ? players.find((entry) => entry.username === input.deck.ownerUserId)
     : input.deck.ownerUserId === player.username ? player : null;
   if (!owner) return { error: 'Only the deck owner can save this deck.', status: 403 };
   const deck = { ...input.deck, ownerUserId: owner.username, owner: owner.displayName, updatedAt: new Date().toISOString() };
-  return writeDeck(db, deck, input.revision, player.username);
+  const preserved = await preserveMissingRatings(db, deck, input.revision);
+  if (preserved.error) return preserved;
+  return writeDeck(db, preserved.deck, input.revision, player.username);
 }
 
 export async function transferDeck(db, player, input, players) {
@@ -204,6 +226,8 @@ export async function deleteDeck(db, playerOrUsername, id, revision) {
     db.prepare(`DELETE FROM deck_readiness WHERE deck_id = ? AND ${guard}
       AND NOT EXISTS (SELECT 1 FROM decks WHERE id = ?)`).bind(id, id, username, revision, id),
     db.prepare(`DELETE FROM deck_partner_commanders WHERE deck_id = ? AND ${guard}
+      AND NOT EXISTS (SELECT 1 FROM decks WHERE id = ?)`).bind(id, id, username, revision, id),
+    db.prepare(`DELETE FROM deck_ratings WHERE deck_id = ? AND ${guard}
       AND NOT EXISTS (SELECT 1 FROM decks WHERE id = ?)`).bind(id, id, username, revision, id),
     db.prepare(`DELETE FROM deck_details WHERE id = ? AND owner_user_id = ? AND revision = ?
       AND NOT EXISTS (SELECT 1 FROM decks WHERE id = ?)`).bind(id, username, revision, id),

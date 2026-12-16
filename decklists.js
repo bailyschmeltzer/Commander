@@ -11,7 +11,7 @@
   const recoveryRefresh = document.getElementById('recovery-refresh');
   const recoveryStatus = document.getElementById('recovery-status');
   const recoveryList = document.getElementById('recovery-list');
-  const columns = 7;
+  const columns = 10;
 
   let user;
   let decks = null;
@@ -109,9 +109,12 @@
         case 'owner': result = compareTextValues(first.owner, second.owner); break;
         case 'commander': result = compareTextValues(first.commander?.name, second.commander?.name); break;
         case 'powerLevel': result = compareNumberValues(first.powerLevel, second.powerLevel); break;
+        case 'efficiency': result = compareNumberValues(first.efficiency, second.efficiency); break;
+        case 'bracket': result = compareNumberValues(first.bracket, second.bracket); break;
+        case 'score': result = compareNumberValues(first.score, second.score); break;
         default: result = compareDateValues(first.updatedAt, second.updatedAt);
       }
-      if (result === 0) result = compareTextValues(first.name, second.name);
+      if (result === 0 || Number.isNaN(result)) result = compareTextValues(first.name, second.name);
       return finalizeSortResult(result, sort.descending);
     });
   }
@@ -168,6 +171,9 @@
         <td data-label="Owner">${esc(deck.owner || '—')}</td>
         <td data-label="Commander">${deck.commander ? buildCommanderTextHtml(deck.commander.name, { colorIdentity: deck.commander.colorIdentity }) : '—'}${deck.secondCommanderName ? ` / ${buildCommanderTextHtml(deck.secondCommanderName)}` : ''}</td>
         <td data-label="Power Level">${esc(power)}</td>
+        <td data-label="Efficiency">${esc(deck.efficiency ?? '—')}</td>
+        <td data-label="Bracket">${esc(deck.bracket ?? '—')}</td>
+        <td data-label="Score">${esc(deck.score ?? '—')}</td>
         <td data-label="Avg Points/Game">${deck.commander ? formatPointsPerGame(deck.pointsPerGame ?? 0) : '—'}</td>
         <td data-label="Status">${esc(deck.status === 'Banned cards found' ? 'Saved ban flag — verify in Deck Builder' : deck.status)}${deck.bannedCount ? `<div class="deck-library-warning-text">${deck.bannedCount} saved ban flag(s)</div>` : ''}</td>
         <td data-label="Actions"><a class="secondary-button deck-library-open" href="${esc(getDeckBuilderHref(deck.id))}">Open</a></td>

@@ -111,10 +111,12 @@ export function deckReadiness(deck, summary = buildDeckRecord(deck)) {
 export async function listDecks(db) {
   const [deckRows, gameRows] = await Promise.all([
     db.prepare(`SELECT s.id, s.name, s.owner, s.commander_name, s.color_identity, s.power_level, s.in_rotation, s.updated_at,
-      s.commander_count, s.total_cards, s.duplicate_count, s.banned_count, r.status, p.commander_name AS second_commander_name
+      s.commander_count, s.total_cards, s.duplicate_count, s.banned_count, r.status, p.commander_name AS second_commander_name,
+      ratings.efficiency, ratings.bracket, ratings.score
       FROM decks s LEFT JOIN deck_details d ON d.id = s.id
       LEFT JOIN deck_readiness r ON r.deck_id = s.id AND r.revision = d.revision
-      LEFT JOIN deck_partner_commanders p ON p.deck_id = s.id AND p.revision = d.revision ORDER BY s.id`).all(),
+      LEFT JOIN deck_partner_commanders p ON p.deck_id = s.id AND p.revision = d.revision
+      LEFT JOIN deck_ratings ratings ON ratings.deck_id = s.id AND ratings.revision = d.revision ORDER BY s.id`).all(),
     db.prepare('SELECT raw FROM games ORDER BY date, id').all(),
   ]);
   const pointsByCommander = new Map(computeRankings(gameRows.results.map((row) => JSON.parse(row.raw)).filter(Boolean))
@@ -138,6 +140,9 @@ export async function listDecks(db) {
         secondCommanderName: row.second_commander_name,
         partnerMetadataMissing: row.commander_count > 1 && row.second_commander_name === null,
         powerLevel: row.power_level,
+        efficiency: row.efficiency,
+        bracket: row.bracket,
+        score: row.score,
         inRotation: Boolean(row.in_rotation),
         updatedAt: row.updated_at,
         status: row.status === 'Legality needs review' ? 'Ready' : row.status || summaryStatus(row) || 'Validation unavailable',

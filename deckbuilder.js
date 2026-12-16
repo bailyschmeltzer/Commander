@@ -163,6 +163,14 @@
   const deckBuilderChangeOwnerButton = document.getElementById('deck-builder-change-owner');
   const deckBuilderOwnerHelp = document.getElementById('deck-builder-owner-help');
   const deckBuilderPowerInput = document.getElementById('deck-builder-power-level');
+  const deckBuilderEfficiencyInput = document.getElementById('deck-builder-efficiency');
+  const deckBuilderBracketInput = document.getElementById('deck-builder-bracket');
+  const deckBuilderScoreInput = document.getElementById('deck-builder-score');
+  const deckBuilderRatingInputs = [
+    { input: deckBuilderEfficiencyInput, key: 'efficiency', min: 0, max: 10, integer: false, label: 'Efficiency must be between 0 and 10.' },
+    { input: deckBuilderBracketInput, key: 'bracket', min: 1, max: 5, integer: true, label: 'Bracket must be a whole number from 1 to 5.' },
+    { input: deckBuilderScoreInput, key: 'score', min: 0, max: 1000, integer: true, label: 'Score must be a whole number from 0 to 1000.' },
+  ];
   const deckBuilderInRotationInput = document.getElementById('deck-builder-in-rotation');
   const deckBuilderCardCount = document.getElementById('deck-builder-card-count');
   const deckBuilderSaveStatus = document.getElementById('deck-builder-save-status');
@@ -600,17 +608,21 @@
     deckBuilderEditVersion += 1;
     updateDeckBuilderSaveButton();
     setDeckBuilderSaveStatus('Unsaved changes', 'muted');
-    const capturedName = String(deckBuilderNameInput?.value || '').trim() || 'Untitled Deck';
-    const capturedPower = normalizeDeckPowerLevel(deckBuilderPowerInput?.value);
-    const capturedInRotation = deckBuilderInRotationInput ? deckBuilderInRotationInput.checked : (deck.inRotation !== false);
-    const capturedDeck = { ...deck, name: capturedName, powerLevel: capturedPower, inRotation: capturedInRotation };
-    renderDeckBuilderBreakdown(capturedDeck);
     if (deckBuilderSaveTimer) clearTimeout(deckBuilderSaveTimer);
+    deckBuilderSaveTimer = null;
+    const invalidRating = getInvalidDeckBuilderRating();
+    if (invalidRating) {
+      setDeckBuilderSaveStatus(invalidRating.label, 'error');
+      return;
+    }
+    const capturedDeck = applyDeckBuilderDraftMeta(deck);
+    renderDeckBuilderBreakdown(capturedDeck);
     deckBuilderSaveTimer = setTimeout(() => {
       deckBuilderSaveTimer = null;
       const currentDeck = ensureActiveDeckBuilderRecord();
       if (currentDeck) persistDeckBuilderRecord({
-        ...currentDeck, name: capturedName, powerLevel: capturedPower, inRotation: capturedInRotation,
+        ...currentDeck, name: capturedDeck.name, powerLevel: capturedDeck.powerLevel, inRotation: capturedDeck.inRotation,
+        efficiency: capturedDeck.efficiency, bracket: capturedDeck.bracket, score: capturedDeck.score,
       }, 'Unsaved changes', 'muted');
     }, DECK_BUILDER_META_SAVE_DEBOUNCE_MS);
   }
@@ -698,6 +710,7 @@
     if (deckBuilderNameInput) deckBuilderNameInput.disabled = isReadOnly;
     renderDeckBuilderOwner(deck);
     if (deckBuilderPowerInput) deckBuilderPowerInput.disabled = isReadOnly;
+    deckBuilderRatingInputs.forEach(({ input }) => { if (input) input.disabled = isReadOnly; });
     if (deckBuilderInRotationInput) deckBuilderInRotationInput.disabled = isReadOnly;
     if (deckBuilderSearchInput) deckBuilderSearchInput.disabled = isReadOnly;
     if (deckBuilderTokenSearchInput) deckBuilderTokenSearchInput.disabled = isReadOnly;
@@ -754,13 +767,26 @@
     }
   }
 
+  function getInvalidDeckBuilderRating() {
+    return deckBuilderRatingInputs.find(({ input, min, max, integer }) => {
+      if (!input) return false;
+      if (input.validity && !input.validity.valid) return true;
+      return input.value !== '' && normalizeDeckRating(input.value, min, max, integer) === null;
+    });
+  }
+
   function applyDeckBuilderDraftMeta(deck) {
     if (!deck || !deckBuilderPage) return deck;
     const nextName = String(deckBuilderNameInput ? deckBuilderNameInput.value : deck.name || '').trim() || 'Untitled Deck';
     const powerInputValue = String(deckBuilderPowerInput?.value || '').trim();
     const nextPowerLevel = deckBuilderPowerInput ? normalizeDeckPowerLevel(powerInputValue) : normalizeDeckPowerLevel(deck.powerLevel);
     const nextInRotation = deckBuilderInRotationInput ? deckBuilderInRotationInput.checked : (deck.inRotation !== false);
-    return { ...deck, name: nextName, powerLevel: nextPowerLevel, inRotation: nextInRotation };
+    const ratings = {};
+    deckBuilderRatingInputs.forEach(({ input, key, min, max, integer }) => {
+      ratings[key] = input && (!input.validity || input.validity.valid)
+        ? normalizeDeckRating(input.value, min, max, integer) : deck[key];
+    });
+    return { ...deck, name: nextName, powerLevel: nextPowerLevel, inRotation: nextInRotation, ...ratings };
   }
 
   function deckCardShowPartnerCommanderButton(deck, card) {
@@ -2392,6 +2418,12 @@
       return;
     }
 
+    const invalidRating = getInvalidDeckBuilderRating();
+    if (invalidRating) {
+      setDeckBuilderSaveStatus(invalidRating.label, 'error');
+      invalidRating.input.focus();
+      return;
+    }
     const stagedDeck = applyDeckBuilderDraftMeta(deck);
     const selectedOwner = !deckBuilderRevision && deckBuilderUser?.isAdmin
       ? deckBuilderOwners?.find((owner) => owner.username === deckBuilderOwnerChoice)
@@ -2910,13 +2942,14 @@
       return;
     }
 
+    const invalidRating = getInvalidDeckBuilderRating();
     if (deckBuilderTitle) {
       deckBuilderTitle.textContent = deck.name;
     }
-    if (deckBuilderNameInput && deckBuilderNameInput.value !== deck.name && !deckBuilderSaveTimer && document.activeElement !== deckBuilderNameInput) {
+    if (deckBuilderNameInput && deckBuilderNameInput.value !== deck.name && !deckBuilderSaveTimer && !invalidRating && document.activeElement !== deckBuilderNameInput) {
       deckBuilderNameInput.value = deck.name;
     }
-    if (deckBuilderPowerInput && document.activeElement !== deckBuilderPowerInput) {
+    if (deckBuilderPowerInput && !invalidRating && document.activeElement !== deckBuilderPowerInput) {
       const fallbackExpectedPower = deck.commander?.name ? getCommanderExpectedPower(deck.commander.name) : '';
       const displayPower = typeof deck.powerLevel === 'number' ? deck.powerLevel : fallbackExpectedPower;
       const nextValue = typeof displayPower === 'number' ? String(displayPower) : '';
@@ -2924,7 +2957,12 @@
         deckBuilderPowerInput.value = nextValue;
       }
     }
-    if (deckBuilderInRotationInput && document.activeElement !== deckBuilderInRotationInput) {
+    deckBuilderRatingInputs.forEach(({ input, key }) => {
+      if (!input || deckBuilderSaveTimer || invalidRating || document.activeElement === input) return;
+      const nextValue = deck[key] == null ? '' : String(deck[key]);
+      if (input.value !== nextValue) input.value = nextValue;
+    });
+    if (deckBuilderInRotationInput && !invalidRating && document.activeElement !== deckBuilderInRotationInput) {
       const nextInRotationValue = deck.inRotation !== false;
       if (deckBuilderInRotationInput.checked !== nextInRotationValue) {
         deckBuilderInRotationInput.checked = nextInRotationValue;
@@ -2934,6 +2972,8 @@
     applyDeckBuilderAccessState(deck);
     if (!canCurrentUserEditDeck(deck)) {
       setDeckBuilderSaveStatus(getDeckReadOnlyMessage(deck), 'muted');
+    } else if (invalidRating) {
+      setDeckBuilderSaveStatus(invalidRating.label, 'error');
     }
     renderDeckBuilderValidation(deck);
     renderDeckBuilderManaCurve(deck);
@@ -3519,6 +3559,7 @@
     }
   });
   powerInput?.addEventListener('input', () => queueDeckBuilderMetaSave());
+  deckBuilderRatingInputs.forEach(({ input }) => input?.addEventListener('input', () => queueDeckBuilderMetaSave()));
   inRotationInput?.addEventListener('change', () => queueDeckBuilderMetaSave());
 
   searchInput?.addEventListener('input', () => queueDeckBuilderSearch(searchInput.value));

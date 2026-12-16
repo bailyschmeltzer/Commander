@@ -489,6 +489,90 @@ test('deck validation uses the ban list rather than missing legality metadata', 
   assert.equal(context.getDeckValidationSummary(deck).colorViolations.length, 1);
 });
 
+test('deck builder retains optional ratings and identifies invalid input', () => {
+  const builder = fs.readFileSync(`${__dirname}\\deckbuilder.js`, 'utf8');
+  const declarations = ['getInvalidDeckBuilderRating', 'applyDeckBuilderDraftMeta'].map((name) => {
+    const match = builder.match(new RegExp(`^  function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?^  \\}`, 'm'));
+    assert.ok(match);
+    return match[0];
+  });
+  const efficiency = { value: '4.82', validity: { valid: true } };
+  const bracket = { value: '4', validity: { valid: true } };
+  const score = { value: '0', validity: { valid: true } };
+  const context = vm.createContext({
+    deckBuilderPage: true, deckBuilderNameInput: { value: 'Deck' }, deckBuilderPowerInput: null,
+    deckBuilderInRotationInput: null, normalizeDeckPowerLevel: () => null,
+    deckBuilderRatingInputs: [
+      { input: efficiency, key: 'efficiency', min: 0, max: 10, integer: false, label: 'Efficiency invalid' },
+      { input: bracket, key: 'bracket', min: 1, max: 5, integer: true, label: 'Bracket invalid' },
+      { input: score, key: 'score', min: 0, max: 1000, integer: true, label: 'Score invalid' },
+    ],
+  });
+  vm.runInContext(fs.readFileSync(`${__dirname}\\shared-decks.js`, 'utf8'), context);
+  vm.runInContext(declarations.join('\n'), context);
+  const deck = { efficiency: 8, bracket: 2, score: 100 };
+  let draft = context.applyDeckBuilderDraftMeta(deck);
+  assert.deepEqual([draft.efficiency, draft.bracket, draft.score], [4.82, 4, 0]);
+  score.value = '1001';
+  score.validity.valid = false;
+  assert.equal(context.getInvalidDeckBuilderRating().label, 'Score invalid');
+  draft = context.applyDeckBuilderDraftMeta(deck);
+  assert.equal(draft.score, 100);
+  score.value = '';
+  score.validity.valid = true;
+  bracket.value = '';
+  draft = context.applyDeckBuilderDraftMeta(deck);
+  assert.deepEqual([draft.bracket, draft.score], [null, null]);
+});
+
+test('invalid ratings do not erase other pending deck details during a render', () => {
+  const builder = fs.readFileSync(`${__dirname}\\deckbuilder.js`, 'utf8');
+  const render = builder.match(/^  function renderDeckBuilderPage\(\) \{[\s\S]*?^  \}/m);
+  assert.ok(render);
+  const score = { value: '1001' };
+  const name = { value: 'Draft name' };
+  const power = { value: '7.5' };
+  const rotation = { checked: false };
+  let invalid = { input: score, label: 'Score invalid' };
+  let status = '';
+  const noop = () => {};
+  const context = vm.createContext({
+    deckBuilderPage: true, deckBuilderCommanderPrefill: '', deckBuilderTitle: null,
+    ensureActiveDeckBuilderRecord: () => ({ name: 'Old name', powerLevel: 3, inRotation: true, score: 100 }),
+    deckBuilderNameInput: name, deckBuilderPowerInput: power, deckBuilderInRotationInput: rotation,
+    deckBuilderRatingInputs: [{ input: score, key: 'score' }], deckBuilderSaveTimer: null,
+    document: { activeElement: score }, getInvalidDeckBuilderRating: () => invalid,
+    applyDeckBuilderAccessState: noop, canCurrentUserEditDeck: () => true,
+    setDeckBuilderSaveStatus: (message) => { status = message; },
+    renderDeckBuilderValidation: noop, renderDeckBuilderManaCurve: noop, renderDeckBuilderSelection: noop,
+    renderDeckBuilderCards: noop, renderDeckBuilderBreakdown: noop, renderDeckBuilderRecommendations: noop,
+    renderDeckBuilderSearchResults: noop, renderDeckBuilderTokenSearchResults: noop,
+  });
+  vm.runInContext(render[0], context);
+  context.renderDeckBuilderPage();
+  assert.deepEqual([name.value, power.value, rotation.checked, score.value], ['Draft name', '7.5', false, '1001']);
+  assert.equal(status, 'Score invalid');
+  invalid = null;
+  context.document.activeElement = null;
+  context.renderDeckBuilderPage();
+  assert.deepEqual([name.value, power.value, rotation.checked, score.value], ['Old name', '3', true, '100']);
+});
+
+test('deck rating sort orders equally blank values by name', () => {
+  const source = fs.readFileSync(`${__dirname}\\decklists.js`, 'utf8');
+  const sort = source.match(/^  function sortDecks\([^)]*\) \{[\s\S]*?^  \}/m);
+  assert.ok(sort);
+  const context = vm.createContext({
+    getTableSort: () => ({ column: 'score', descending: false }),
+    compareNumberValues: (a, b) => (Number.isFinite(a) ? a : -Infinity) - (Number.isFinite(b) ? b : -Infinity),
+    compareTextValues: (a, b) => a.localeCompare(b),
+    finalizeSortResult: (value) => value,
+  });
+  vm.runInContext(sort[0], context);
+  const sorted = context.sortDecks([{ name: 'Zulu', score: null }, { name: 'Alpha', score: null }]);
+  assert.deepEqual(Array.from(sorted, (deck) => deck.name), ['Alpha', 'Zulu']);
+});
+
 test('commander links filter both commanders without defaulting to the current player', async () => {
   const table = { innerHTML: '' };
   const commander = { value: '', addEventListener(name, fn) { this[name] = fn; } };
@@ -513,7 +597,7 @@ test('commander links filter both commanders without defaulting to the current p
     fetch: async () => ({
       ok: true,
       json: async () => ({ decks: [
-        { id: 'one', name: 'Primary match', owner: 'Blair', commander: { name }, inRotation: true },
+        { id: 'one', name: 'Primary match', owner: 'Blair', commander: { name }, inRotation: true, efficiency: 4.82, bracket: 4, score: 0 },
         { id: 'two', name: 'Partner match', owner: 'Casey', commander: { name: 'Other' }, secondCommanderName: name, inRotation: true },
         { id: 'three', name: 'Not a match', owner: 'Alex', commander: { name: `${name} Extra` }, inRotation: true },
         { id: 'four', name: 'Unknown partner', owner: 'Alex', commander: { name: 'Other' }, partnerMetadataMissing: true, inRotation: true },
@@ -535,6 +619,10 @@ test('commander links filter both commanders without defaulting to the current p
   assert.equal(commander.value, name);
   assert.equal(owner.value, '');
   assert.match(table.innerHTML, /Primary match/);
+  assert.match(table.innerHTML, /data-label="Efficiency">4\.82/);
+  assert.match(table.innerHTML, /data-label="Bracket">4/);
+  assert.match(table.innerHTML, /data-label="Score">0/);
+  assert.match(table.innerHTML, /data-label="Efficiency">—/);
   assert.match(table.innerHTML, /Partner match/);
   assert.doesNotMatch(table.innerHTML, /Not a match/);
   assert.equal(partnerStatus.hidden, false);

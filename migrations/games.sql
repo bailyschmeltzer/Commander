@@ -126,6 +126,14 @@ CREATE TABLE IF NOT EXISTS deck_partner_commanders (
   commander_name TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS deck_ratings (
+  deck_id TEXT PRIMARY KEY,
+  revision TEXT NOT NULL,
+  efficiency REAL,
+  bracket INTEGER,
+  score INTEGER
+);
+
 CREATE TABLE IF NOT EXISTS records (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,

@@ -128,6 +128,13 @@ function normalizeDeckPowerLevel(value) {
   return Math.min(10, Math.max(0, Math.round(parsed * 10) / 10));
 }
 
+function normalizeDeckRating(value, min, max, integer = false) {
+  if (value === '' || value === null || typeof value === 'undefined') return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= min && parsed <= max && (!integer || Number.isInteger(parsed))
+    ? parsed : null;
+}
+
 function normalizeDeckRecord(entry) {
   if (!entry || typeof entry !== 'object') {
     return null;
@@ -161,6 +168,9 @@ function normalizeDeckRecord(entry) {
     tokens,
     inRotation: entry.inRotation !== false,
     powerLevel: normalizeDeckPowerLevel(entry.powerLevel),
+    efficiency: normalizeDeckRating(entry.efficiency, 0, 10),
+    bracket: normalizeDeckRating(entry.bracket, 1, 5, true),
+    score: normalizeDeckRating(entry.score, 0, 1000, true),
     createdAt: String(entry.createdAt || new Date().toISOString()).trim(),
     updatedAt: String(entry.updatedAt || entry.createdAt || new Date().toISOString()).trim(),
   };

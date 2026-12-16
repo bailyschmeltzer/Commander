@@ -1,5 +1,16 @@
 # Commander Tracker - Code Segmentation Plan
 
+## Manual deck ratings
+
+Deck owners can enter efficiency (0–10), bracket (1–5), and score (0–1000)
+in the deck builder. The deck list displays these optional, manually maintained
+values; they do not update automatically when cards change.
+
+Apply the additive `migrations/deck-ratings.sql` to the target database before
+deploying this Worker. Production changes require explicit authorization. Older
+decks have blank ratings until saved with values; no backfill is required.
+The existing local deck backfill also indexes ratings restored from a snapshot.
+
 ## Backup health reporting
 
 The Admin Logs page shows the last backup upload reported by GitHub Actions and

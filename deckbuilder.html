@@ -85,6 +85,25 @@
               <input id="deck-builder-power-level" type="number" min="0" max="10" step="0.1" placeholder="e.g. 6.5" />
             </div>
             <div class="field">
+              <label for="deck-builder-efficiency">Efficiency (0–10)</label>
+              <input id="deck-builder-efficiency" type="number" min="0" max="10" step="any" placeholder="e.g. 4.82" />
+            </div>
+            <div class="field">
+              <label for="deck-builder-bracket">Bracket</label>
+              <select id="deck-builder-bracket">
+                <option value="">Not set</option>
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+                <option value="4">4</option>
+                <option value="5">5</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="deck-builder-score">Score (0–1000)</label>
+              <input id="deck-builder-score" type="number" min="0" max="1000" step="1" placeholder="e.g. 447" />
+            </div>
+            <div class="field">
               <label for="deck-builder-in-rotation">Deck Pool</label>
               <label class="deck-builder-rotation-toggle" for="deck-builder-in-rotation">
                 <input id="deck-builder-in-rotation" type="checkbox" checked />
@@ -92,6 +111,7 @@
               </label>
             </div>
           </div>
+          <p class="status-muted">Efficiency, bracket and score are entered manually and do not update automatically.</p>
           <div class="deck-builder-summary-row">
             <div class="deck-builder-count-chip">
               <span class="deck-builder-count-label">Cards</span>

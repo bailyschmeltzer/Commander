@@ -136,6 +136,49 @@ test('head-to-head counts only named kills between selections, including draws',
   assert.equal(reversed.secondKills, players.firstKills);
 });
 
+test('deck ratings persist through updates, history, deletion and recovery', async () => {
+  const { saveDeck, readDeck, listDeckHistory, restoreDeckHistory, deleteDeck, restoreDeletedDeck } = await import('./deck-storage-service.mjs');
+  const { listDecks } = await import('./decks-service.mjs');
+  const { backfillDeckReadiness } = await import('./deck-readiness-backfill.mjs');
+  const db = database();
+  const player = { username: 'alex', displayName: 'Alex' };
+  db.sqlite.exec('DROP TABLE deck_ratings');
+  const migration = fs.readFileSync(path.join(__dirname, 'migrations', 'deck-ratings.sql'), 'utf8');
+  db.sqlite.exec(migration);
+  db.sqlite.exec(migration);
+  const deck = { id: 'ratings', name: 'Deck', ownerUserId: 'alex', commander: null, secondCommander: null,
+    cards: [], maybeboard: [], tokens: [], efficiency: 4.82, bracket: 4, score: 447 };
+  const ratings = async () => {
+    const { efficiency, bracket, score } = (await listDecks(db)).decks[0];
+    return { efficiency, bracket, score };
+  };
+  const first = await saveDeck(db, player, { deck, revision: null });
+  assert.deepEqual(await ratings(), { efficiency: 4.82, bracket: 4, score: 447 });
+  assert.equal((await readDeck(db, deck.id)).deck.efficiency, 4.82);
+  const { efficiency, bracket, score, ...legacyDeck } = deck;
+  const legacySave = await saveDeck(db, player, { deck: { ...legacyDeck, name: 'Legacy edit' }, revision: first.revision });
+  assert.deepEqual(await ratings(), { efficiency: 4.82, bracket: 4, score: 447 });
+  assert.equal((await saveDeck(db, player, { deck: legacyDeck, revision: first.revision })).status, 409);
+  const second = await saveDeck(db, player, { deck: { ...deck, efficiency: 0, bracket: null, score: 1000 }, revision: legacySave.revision });
+  assert.deepEqual(await ratings(), { efficiency: 0, bracket: null, score: 1000 });
+  assert.equal((await saveDeck(db, player, { deck, revision: first.revision })).status, 409);
+  assert.deepEqual(await ratings(), { efficiency: 0, bracket: null, score: 1000 });
+  const [version] = (await listDeckHistory(db, deck.id)).versions;
+  const restored = await restoreDeckHistory(db, player, { id: deck.id, revision: second.revision, version: version.revision });
+  assert.deepEqual(await ratings(), { efficiency: 4.82, bracket: 4, score: 447 });
+  db.sqlite.prepare('DELETE FROM deck_ratings WHERE deck_id = ?').run(deck.id);
+  assert.equal((await backfillDeckReadiness(db)).updated, 1);
+  assert.deepEqual(await ratings(), { efficiency: 4.82, bracket: 4, score: 447 });
+  assert.equal((await deleteDeck(db, player, deck.id, restored.revision)).ok, true);
+  assert.equal(db.sqlite.prepare('SELECT COUNT(*) AS count FROM deck_ratings').get().count, 0);
+  await restoreDeletedDeck(db, player, deck.id);
+  assert.deepEqual(await ratings(), { efficiency: 4.82, bracket: 4, score: 447 });
+  for (const invalid of [{ efficiency: 10.1 }, { efficiency: -1 }, { bracket: 0 }, { bracket: 2.5 },
+    { score: 1001 }, { score: -1 }, { score: 1.5 }, { score: '447' }]) {
+    assert.equal((await saveDeck(db, player, { deck: { ...deck, ...invalid }, revision: null })).status, 400);
+  }
+});
+
 test('deck history retains 25 revisions and restores with authorization and conflict checks', async () => {
   const { saveDeck, readDeck, listDeckHistory, readDeckHistory, restoreDeckHistory } = await import('./deck-storage-service.mjs');
   const db = database();
