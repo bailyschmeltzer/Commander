@@ -2,6 +2,11 @@ export function validDeck(deck) {
   if (!deck || typeof deck !== 'object' || Array.isArray(deck) || !/^[a-zA-Z0-9_-]{1,100}$/.test(deck.id || '')
     || typeof deck.name !== 'string' || deck.name.length > 120
     || !Array.isArray(deck.cards) || !Array.isArray(deck.maybeboard) || !Array.isArray(deck.tokens)) return false;
+  const validRating = (value, min, max, integer = false) => value == null
+    || (typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max
+      && (!integer || Number.isInteger(value)));
+  if (!validRating(deck.efficiency, 0, 10) || !validRating(deck.bracket, 1, 5, true)
+    || !validRating(deck.score, 0, 1000, true)) return false;
   const cards = [...deck.cards, ...deck.maybeboard, ...deck.tokens];
   const validCard = (card) => card && typeof card === 'object' && !Array.isArray(card)
     && typeof card.name === 'string' && Boolean(card.name.trim());

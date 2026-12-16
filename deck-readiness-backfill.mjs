@@ -39,7 +39,7 @@ export async function backfillDeckReadiness(db) {
         SELECT ?, ?, ? WHERE ${guard} AND EXISTS (SELECT 1 FROM decks WHERE id = ?)
         ON CONFLICT(deck_id) DO UPDATE SET revision=excluded.revision, status=excluded.status`)
         .bind(first.id, first.revision, status, first.id, first.revision, first.owner_user_id, first.chunk_count, first.id));
-      const operation = { index: statements.length - 1, unavailable: Boolean(decoded.error), partnerIndex: null };
+      const operation = { index: statements.length - 1, unavailable: Boolean(decoded.error), partnerIndex: null, ratingsIndex: null };
       operations.push(operation);
       if (summary) {
         statements.push(db.prepare(`INSERT INTO deck_partner_commanders (deck_id, revision, commander_name)
@@ -48,13 +48,21 @@ export async function backfillDeckReadiness(db) {
           .bind(first.id, first.revision, summary.secondCommanderName, first.id, first.revision,
             first.owner_user_id, first.chunk_count, first.id));
         operation.partnerIndex = statements.length - 1;
+        statements.push(db.prepare(`INSERT INTO deck_ratings (deck_id, revision, efficiency, bracket, score)
+          SELECT ?, ?, ?, ?, ? WHERE ${guard} AND EXISTS (SELECT 1 FROM decks WHERE id = ?)
+          ON CONFLICT(deck_id) DO UPDATE SET revision=excluded.revision, efficiency=excluded.efficiency,
+          bracket=excluded.bracket, score=excluded.score`)
+          .bind(first.id, first.revision, decoded.deck.efficiency ?? null, decoded.deck.bracket ?? null,
+            decoded.deck.score ?? null, first.id, first.revision, first.owner_user_id, first.chunk_count, first.id));
+        operation.ratingsIndex = statements.length - 1;
       }
     }
     if (statements.length) {
       const results = await db.batch(statements);
-      operations.forEach(({ index, unavailable, partnerIndex }) => {
+      operations.forEach(({ index, unavailable, partnerIndex, ratingsIndex }) => {
         const changes = (result) => result.meta?.changes ?? result.changes ?? 0;
-        if (changes(results[index]) !== 1 || (partnerIndex !== null && changes(results[partnerIndex]) !== 1)) counts.changed += 1;
+        if (changes(results[index]) !== 1 || (partnerIndex !== null && changes(results[partnerIndex]) !== 1)
+          || (ratingsIndex !== null && changes(results[ratingsIndex]) !== 1)) counts.changed += 1;
         else if (unavailable) counts.unavailable += 1;
         else counts.updated += 1;
       });
