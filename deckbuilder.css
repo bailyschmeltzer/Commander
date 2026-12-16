@@ -71,6 +71,12 @@
   margin: 0;
 }
 
+.deck-builder-back-link {
+  margin-top: 0;
+  padding: 10px 14px;
+  border-radius: 8px;
+}
+
 .deck-builder-access-badge {
   display: inline-flex;
   align-items: center;
