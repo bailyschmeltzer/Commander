@@ -1,0 +1,59 @@
+name: Check Scryfall bulk connectivity
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'test/scryfall-connectivity-*'
+
+permissions: {}
+
+jobs:
+  connectivity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check bulk metadata and archive access
+        run: |
+          node <<'NODE'
+          (async () => {
+            const headers = { 'User-Agent': 'CommanderApp/1.0', Accept: 'application/json' };
+            const metadata = await fetch('https://api.scryfall.com/bulk-data', {
+              headers, redirect: 'error', signal: AbortSignal.timeout(30000),
+            });
+            if (!metadata.ok) throw new Error(`Metadata request failed: HTTP ${metadata.status}`);
+            const body = await metadata.json();
+            const entries = Array.isArray(body.data) ? body.data.filter((entry) => entry.type === 'rulings') : [];
+            if (body.object !== 'list' || body.has_more !== false || entries.length !== 1) {
+              throw new Error('Invalid bulk metadata');
+            }
+            const url = new URL(entries[0].jsonl_download_uri);
+            if (url.protocol !== 'https:' || url.hostname !== 'data.scryfall.io' || url.port || url.username || url.password) {
+              throw new Error('Unexpected archive URL');
+            }
+            const archive = await fetch(url, {
+              headers: { ...headers, Range: 'bytes=0-63' }, redirect: 'error',
+              signal: AbortSignal.timeout(30000),
+            });
+            if (archive.status !== 200 && archive.status !== 206) throw new Error(`Archive request failed: HTTP ${archive.status}`);
+            if (!archive.body) throw new Error('Archive response has no body');
+            const reader = archive.body.getReader();
+            let prefix = Buffer.alloc(0);
+            try {
+              while (prefix.length < 2) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                prefix = Buffer.concat([prefix, Buffer.from(value)]);
+              }
+            } finally {
+              await reader.cancel();
+            }
+            if (prefix.length < 2 || prefix[0] !== 0x1f || prefix[1] !== 0x8b) {
+              throw new Error('Archive response is not gzip data');
+            }
+            console.log(`Scryfall metadata and archive are reachable (archive HTTP ${archive.status}; gzip header verified).`);
+          })().catch((error) => {
+            console.error(`Connectivity check failed: ${error.cause?.code || error.message}`);
+            process.exitCode = 1;
+          });
+          NODE
