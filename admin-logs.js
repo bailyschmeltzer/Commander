@@ -441,6 +441,7 @@
   window.addEventListener('commander:auth', (event) => {
     const user = event.detail?.user || null;
     activeAdmin = user?.isAdmin ? user : null;
+    document.getElementById('admin-overview-section').hidden = !activeAdmin;
     loadAccounts(user);
     loadRequests();
     loadBackupStatus();
