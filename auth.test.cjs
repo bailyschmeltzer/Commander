@@ -334,6 +334,41 @@ test('only private-password admin sessions can access the admin page', async () 
   assert.equal((await call('/admin-logs.html', { headers: { Cookie: adminCookie } }, rotated)).status, 403);
 });
 
+test('database usage is admin-only and uses the configured per-database limit', async () => {
+  sqlite.exec('DELETE FROM auth_credentials');
+  const ordinaryCookie = await completePlayerLogin();
+  const adminLogin = await call('/api/auth/login', post({ username: 'baily', password: adminPassword }));
+  const adminCookie = adminLogin.headers.get('Set-Cookie').split(';')[0];
+  const config = {
+    ...env,
+    D1_DATABASE_LIMIT_BYTES: '500000000',
+    GAMES_DB: {
+      ...authDb,
+      prepare(sql) {
+        return sql === 'SELECT 1'
+          ? { run: async () => ({ success: true, meta: { size_after: 11100160 } }) }
+          : authDb.prepare(sql);
+      },
+    },
+  };
+  const route = '/api/admin/database-usage';
+  assert.equal((await call(route, {}, config)).status, 403);
+  assert.equal((await call(route, { headers: { Cookie: ordinaryCookie } }, config)).status, 403);
+  const options = { headers: { Cookie: adminCookie } };
+  const response = await call(route, options, config);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('Cache-Control'), /no-store/);
+  assert.deepEqual(await response.json(), { sizeBytes: 11100160, limitBytes: 500000000 });
+  const paid = await call(route, options, { ...config, D1_DATABASE_LIMIT_BYTES: '10000000000' });
+  assert.equal((await paid.json()).limitBytes, 10000000000);
+  assert.equal((await call(route, { ...options, method: 'POST' }, config)).status, 405);
+  for (const limit of [undefined, '0', '-1', '500 MB', '9007199254740992']) {
+    const invalid = await call(route, options, { ...config, D1_DATABASE_LIMIT_BYTES: limit });
+    assert.equal(invalid.status, 503);
+    assert.match((await invalid.json()).error, /limit.*configured/i);
+  }
+});
+
 test('deck owner roster and transfers require an authenticated administrator', async () => {
   sqlite.exec('DELETE FROM auth_credentials');
   const ordinaryCookie = await completePlayerLogin();

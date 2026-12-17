@@ -852,6 +852,40 @@ test('uncached card lookups report that the backend is unavailable', async () =>
   await assert.rejects(app.fetchDeckCardByName('card'), /unavailable/i);
 });
 
+test('deck search reuses autocomplete results and respects a Scryfall cooldown', async () => {
+  let requests = 0;
+  const context = loadPageFunctions('deckbuilder.js', ['deckBuilderRequest', 'fetchDeckSearchResultsList'], {
+    deckBuilderSearchCache: new Map(), deckBuilderCardBlockedUntil: 0, Error,
+    fetch: async () => {
+      requests += 1;
+      return requests === 1 ? Response.json({ names: ['Sol Ring'] })
+        : Response.json({ error: 'Scryfall rate limit' }, { status: 429 });
+    },
+  });
+  assert.deepEqual(await context.fetchDeckSearchResultsList('Sol'), ['Sol Ring']);
+  assert.deepEqual(await context.fetchDeckSearchResultsList('sol'), ['Sol Ring']);
+  await assert.rejects(context.fetchDeckSearchResultsList('Forest'), /rate limit/i);
+  await assert.rejects(context.fetchDeckSearchResultsList('Island'), /rate-limiting/i);
+  assert.equal(requests, 2);
+  assert.deepEqual(await context.fetchDeckSearchResultsList('sol'), ['Sol Ring']);
+});
+
+test('superseded queued card searches do not contact Scryfall', async () => {
+  let release;
+  let requests = 0;
+  let current = true;
+  const context = loadPageFunctions('deckbuilder.js', ['deckBuilderCardRequest'], {
+    deckBuilderCardRequestQueue: new Promise((resolve) => { release = resolve; }),
+    deckBuilderCardBlockedUntil: 0, deckBuilderLastCardRequest: 0,
+    deckBuilderRequest: async () => { requests += 1; }, Error, DOMException, setTimeout,
+  });
+  const search = context.deckBuilderCardRequest('/api/deck-cards?mode=tokens', undefined, () => current);
+  current = false;
+  release();
+  await assert.rejects(search, { name: 'AbortError' });
+  assert.equal(requests, 0);
+});
+
 test('card images preserve print and face URLs through the current proxy', () => {
   const source = fs.readFileSync(`${__dirname}\\card-images.js`, 'utf8');
   const context = vm.createContext({ URL, window: { location: { href: 'https://example.test/deckbuilder.html', origin: 'https://example.test' } } });
@@ -867,6 +901,31 @@ test('card images preserve print and face URLs through the current proxy', () =>
   assert.equal(context.cardImageUrl(other), other);
   const malicious = `https://commander.cards45and12.workers.dev/api/commander-image?src=${encodeURIComponent(other)}`;
   assert.equal(context.cardImageUrl(malicious), malicious);
+});
+
+test('card image modal has no empty image request before opening or after closing', () => {
+  for (const file of ['deckbuilder.html', 'rulings.html']) {
+    const html = fs.readFileSync(`${__dirname}\\${file}`, 'utf8');
+    const image = html.match(/<img id="card-image-modal-img"[^>]*>/);
+    assert.ok(image);
+    assert.doesNotMatch(image[0], /\bsrc=/);
+  }
+  const source = fs.readFileSync(`${__dirname}\\shared-live-modal.js`, 'utf8');
+  const functions = ['openCardImageModal', 'closeCardImageModal'].map((name) => {
+    const match = source.match(new RegExp(`^function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?^\\}`, 'm'));
+    assert.ok(match);
+    return match[0];
+  });
+  const image = { removeAttribute(name) { delete this[name]; } };
+  const modal = { hidden: true };
+  const context = vm.createContext({ cardImageModal: modal, cardImageModalImg: image });
+  vm.runInContext(functions.join('\n'), context);
+  context.openCardImageModal('/image.jpg', 'Example');
+  assert.equal(image.src, '/image.jpg');
+  assert.equal(modal.hidden, false);
+  context.closeCardImageModal();
+  assert.equal('src' in image, false);
+  assert.equal(modal.hidden, true);
 });
 
 test('playtest card faces, image previews, and zone piles use the card image proxy', () => {

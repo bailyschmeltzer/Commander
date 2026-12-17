@@ -377,18 +377,24 @@
       queue('failed', 'client-error', '', { reason: 'promise-rejection', ...exceptionDetails(event.reason) });
     }
   });
+  const reportedStatuses = new WeakMap();
   const observer = new MutationObserver((mutations) => {
     const errors = new Set();
     for (const mutation of mutations) {
       const element = mutation.target instanceof Element ? mutation.target : mutation.target.parentElement;
+      if (mutation.type === 'attributes' && !element?.classList.contains('status-error')) reportedStatuses.delete(element);
       const status = element?.closest('.status-error');
       if (!status || ['storage-status', 'draft-entry-status', 'auth-audit-status'].includes(status.id)) continue;
-      if (status.textContent.trim()) errors.add(status);
+      if (!status.closest('[hidden]') && status.textContent.trim()) errors.add(status);
     }
     errors.forEach((status) => {
+      const message = status.textContent.trim();
+      if (reportedStatuses.get(status) === message) return;
+      reportedStatuses.set(status, message);
       const targets = {
         'deck-builder-save-status': 'deck-editor', 'deck-builder-import-status': 'deck-editor',
         'deck-builder-search-status': 'card-search', 'deck-builder-token-search-status': 'card-search',
+        'deck-builder-recommendation-status': 'card-search', 'deck-builder-image-status': 'card-image',
         'draft-set-status': 'drafts', 'commander-builder-keyword-status': 'commander-builder',
         'commander-builder-status': 'commander-builder',
       };
@@ -399,7 +405,7 @@
       });
     });
   });
-  observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class'] });
+  observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'hidden'] });
   window.addEventListener('online', flush);
   window.addEventListener('pageshow', flush);
   document.addEventListener('visibilitychange', () => {

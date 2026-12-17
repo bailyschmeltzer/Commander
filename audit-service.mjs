@@ -196,7 +196,7 @@ export async function recordServerSuccess(db, player, action, entityId, source, 
   }
 }
 
-export async function recordServerFailure(db, request, status, player, attemptedUsername) {
+export async function recordServerFailure(db, request, status, player, attemptedUsername, upstreamStatus) {
   const path = new URL(request.url).pathname;
   const action = path === '/api/auth/login' ? 'authentication' : 'request';
   const source = path.startsWith('/api/auth/') ? 'Server: authentication'
@@ -228,7 +228,7 @@ export async function recordServerFailure(db, request, status, player, attempted
     source,
     entityId: '',
     detail: `${action === 'authentication' ? 'Login' : 'Request'} failed (HTTP ${status})`,
-    metadata: { reason, target, status },
+    metadata: { reason, target, status, ...(Number.isInteger(upstreamStatus) && upstreamStatus >= 400 && upstreamStatus <= 599 ? { upstreamStatus } : {}) },
   }]);
 }
 

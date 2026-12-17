@@ -74,10 +74,14 @@ are not deleted.
 The library reads a compact readiness status saved with each deck revision; it
 does not load full deck records for the listing. The status checks card count,
 duplicates, saved ban flags and color identity. Ban flags in the library reflect
-saved card data and may be outdated. The Deck Builder checks Scryfall's current
+saved card data and may be outdated. The Deck Builder checks Scryfall's
 Commander ban list when opened, without changing saved decks. If the check
 fails, it reports that banned cards cannot be verified. Missing or negative
 saved legality metadata alone does not mark a card as banned.
+Successful card searches and the ban list can be cached at each Cloudflare
+data center for up to 24 hours. After a Scryfall 429, that data center pauses
+uncached deck-card and autocomplete requests for 30 seconds; cached results
+remain available. This reduces traffic but does not coordinate across data centers.
 
 After applying the updated schema to an existing database, run
 `npm run decks:backfill` locally to calculate statuses for existing decks.
@@ -275,6 +279,10 @@ npx wrangler deploy --config wrangler.production.jsonc --dry-run
 This does not test production bindings or
 the application runtime. Staging must use a separate Worker, separate D1
 database, and separate secrets; never test writes against production D1.
+The admin database-usage panel reads the application database's live D1 size
+and compares it with `D1_DATABASE_LIMIT_BYTES` in `wrangler.production.jsonc`.
+The limit is manually configured; update it and deploy when the Workers plan
+changes. It is the per-database limit, not the account-wide storage allowance.
 Before cutover, configure the production roster, session secret, and private
 administrator verifier securely. The production roster should include all
 players found in the game backup; do not copy preview credential records:

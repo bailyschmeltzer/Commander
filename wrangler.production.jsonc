@@ -4,6 +4,9 @@
   "main": "auth-worker.mjs",
   "compatibility_date": "2026-08-27",
   "workers_dev": true,
+  "vars": {
+    "D1_DATABASE_LIMIT_BYTES": "500000000"
+  },
   "triggers": { "crons": ["37 7 * * *"] },
   "assets": {
     "directory": ".auth-public",
