@@ -260,6 +260,112 @@ The pinned runtime
 supports compatibility date 2026-08-27, which should be revisited when Wrangler
 is upgraded.
 
+## Local Scryfall catalog foundation
+
+`migrations/scryfall-catalog.sql` defines a separate catalog for card printings,
+prices, tags, taggings and rulings. Card JSON retains image URLs; prices are
+stored separately so later price changes need not rewrite card metadata.
+The application does not yet read this catalog.
+
+Download the four Scryfall JSONL gzip snapshots into a new local directory,
+then import them into a new SQLite file:
+
+```
+node scripts\download-scryfall-catalog.cjs --directory <new-snapshot-directory>
+node scripts\import-scryfall-catalog.cjs --database <new-catalog.sqlite> --snapshot-dir <new-snapshot-directory>
+```
+
+The downloader checks the published compressed sizes, gzip and JSONL contents,
+and creates a manifest with hashes and record counts only after all files pass.
+The importer verifies the manifest and files before and during the transaction.
+Failed downloads leave an incomplete directory without a manifest; inspect the
+error before removing it or choosing a new directory. These checks detect
+incomplete transfers and later changes, but cannot independently prove the
+upstream data is complete.
+
+The `scryfall-snapshot-test` GitHub Actions workflow also downloads all four
+snapshots and imports them into a temporary runner-local SQLite file. It runs on
+pushes to `test/scryfall-catalog-snapshot-*` branches; manual dispatch is
+available after the workflow exists on the default branch. It has no schedule,
+production database credentials, or persistent catalog output. It requires at
+least 7 GB of free runner storage.
+
+The initial importer refuses to replace an existing file. It can also use four
+manually supplied snapshots, without manifest verification:
+
+```
+node scripts\import-scryfall-catalog.cjs --database <new-catalog.sqlite> --cards <all-cards.jsonl.gz> --art-tags <art-tags.jsonl.gz> --oracle-tags <oracle-tags.jsonl.gz> --rulings <rulings.jsonl.gz>
+```
+
+An error rolls back the import and leaves an incomplete file at the requested
+path. Check the error before removing it or choosing a new path.
+
+To update card metadata and add new printings in a local catalog created from
+verified snapshots, download a newer verified snapshot directory and run:
+
+```
+node scripts\update-scryfall-cards.cjs --database <existing-catalog.sqlite> --snapshot-dir <new-snapshot-directory>
+```
+
+Only changed card metadata is rewritten. New printings receive their initial
+prices, but existing prices are left for the weekly refresh. The update records
+its snapshot separately from price provenance, and rejects older snapshots.
+If any existing printing is absent, the update rolls back pending removal
+review. The updater adds its provenance columns to earlier verified local
+catalogs as needed. Catalogs imported from manual paths cannot be updated this
+way because their initial snapshot provenance is unknown.
+
+To update tags, taggings and rulings locally, use the same verified snapshot:
+
+```
+node scripts\update-scryfall-auxiliary.cjs --database <existing-catalog.sqlite> --snapshot-dir <new-snapshot-directory>
+```
+
+Only changed records are rewritten; repeated rulings are preserved. Each
+snapshot type has independent provenance and can remain unchanged. As with
+cards, removals stop and roll back the entire update for review.
+
+For either updater, pass `--review-file <new-report.jsonl>` to write the exact
+proposed removals to a new file. The command still fails without applying them
+and prints the report's SHA-256 digest. After reviewing the file, rerun against
+the same database and snapshot with `--approve-removals <sha256>`. The update
+proceeds only if the proposed removal list still matches that digest. The
+report is created only when removals are proposed and never overwrites a file.
+Removing a printing also removes its associated price record.
+
+To refresh prices locally after at least seven days, download a newer verified
+snapshot directory and run:
+
+```
+node scripts\update-scryfall-prices.cjs --database <existing-catalog.sqlite> --snapshot-dir <new-snapshot-directory>
+```
+
+For each printing, a changed price record is updated if any old or new USD,
+USD foil or USD etched price is over $1, or if any price's availability
+changes. The entire price record is updated, including other currencies.
+Sub-$1 price changes may remain stale. The transaction rolls back if the new
+snapshot contains different printings. Update card metadata first when new
+printings are present; the price snapshot cannot predate the card snapshot.
+
+For isolated import testing, export a completed local catalog to a new SQL file:
+
+```
+node scripts\export-scryfall-d1.cjs --database <existing-catalog.sqlite> --output <new-file.sql>
+```
+
+The export includes the schema, checks foreign keys, batches statements within
+D1's SQL length limit, and splits oversized values across statements. It
+refuses files larger than D1's 5 GiB import limit and removes a partial export
+on failure. A representative export has been imported into the local D1
+emulator; the full-size export and remote import have not been tested. Use
+only a new, empty, disposable database: the export is not resumable, and a
+failed or interrupted import must not be blindly retried against the same
+database.
+
+Downloading and refreshes are not yet scheduled. A SQLite file cannot be
+uploaded directly to D1; remote import, incremental D1 updates, and search
+compatibility require separate implementation and testing before launch.
+
 ## Production preparation
 
 `wrangler.production.jsonc` binds both database interfaces to the populated
