@@ -1,0 +1,59 @@
+name: Test Scryfall catalog import
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'test/scryfall-catalog-snapshot-*'
+
+permissions:
+  contents: read
+
+jobs:
+  local-import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check catalog tests and runner storage
+        run: |
+          node --test scryfall-catalog.test.cjs
+          df -h "$RUNNER_TEMP"
+          available=$(df -PB1 "$RUNNER_TEMP" | awk 'NR == 2 {print $4}')
+          test "$available" -ge 7000000000
+      - name: Download and verify Scryfall snapshots
+        run: node scripts/download-scryfall-catalog.cjs --directory "$RUNNER_TEMP/scryfall-snapshots"
+      - name: Import into temporary SQLite catalog
+        run: |
+          node scripts/import-scryfall-catalog.cjs \
+            --database "$RUNNER_TEMP/scryfall-catalog.sqlite" \
+            --snapshot-dir "$RUNNER_TEMP/scryfall-snapshots"
+          node - "$RUNNER_TEMP/scryfall-catalog.sqlite" <<'NODE'
+          const fs = require('node:fs');
+          const { DatabaseSync } = require('node:sqlite');
+          const file = process.argv[2];
+          const db = new DatabaseSync(file, { readOnly: true });
+          try {
+            const state = db.prepare('SELECT counts FROM scryfall_import WHERE id = 1').get();
+            if (!state) throw new Error('No completed catalog import');
+            const counts = JSON.parse(state.counts);
+            for (const [table, expected] of [
+              ['scryfall_cards', counts.cards],
+              ['scryfall_prices', counts.cards],
+              ['scryfall_tags', counts.artTags + counts.oracleTags],
+              ['scryfall_taggings', counts.taggings],
+              ['scryfall_rulings', counts.rulings],
+            ]) {
+              const actual = db.prepare(`SELECT count(*) AS count FROM ${table}`).get().count;
+              if (actual !== expected) throw new Error(`${table}: expected ${expected}, found ${actual}`);
+            }
+            console.log(`Validated catalog: ${fs.statSync(file).size} bytes; ${JSON.stringify(counts)}`);
+          } finally {
+            db.close();
+          }
+          NODE
