@@ -61,30 +61,29 @@
       </header>
       <!-- Primary page content. -->
       <main>
-        <section id="database-usage-section" class="card" hidden>
-          <div class="history-controls">
-            <h2>Database usage</h2>
-            <button type="button" id="database-usage-refresh" class="secondary-button">Refresh usage</button>
+        <section id="admin-overview-section" class="card" hidden>
+          <h2>Admin overview</h2>
+          <div class="admin-overview-grid">
+            <section id="database-usage-section" hidden>
+              <h3>Database usage</h3>
+              <button type="button" id="database-usage-refresh" class="secondary-button">Refresh usage</button>
+              <p id="database-usage-message" role="status" aria-live="polite"></p>
+              <progress id="database-usage-progress" max="100" value="0" aria-label="Database storage used" hidden></progress>
+              <p><small>Limit is configured manually and must be updated when the Cloudflare plan changes. This is the limit for the application database, not total account storage.</small></p>
+            </section>
+            <section id="backup-status-section" hidden>
+              <h3>Backup health</h3>
+              <button type="button" id="backup-status-refresh" class="secondary-button">Refresh status</button>
+              <p id="backup-status-message" role="status"></p>
+            </section>
+            <section id="password-requests-section" hidden>
+              <h3>Password Reset Requests</h3>
+              <button type="button" id="password-requests-refresh" class="secondary-button">Refresh requests</button>
+              <p>Requests are unverified. Confirm the player's identity before resetting their password.</p>
+              <p id="password-requests-status" role="status" aria-live="polite"></p>
+              <div id="password-requests-list"></div>
+            </section>
           </div>
-          <p id="database-usage-message" role="status" aria-live="polite"></p>
-          <progress id="database-usage-progress" max="100" value="0" aria-label="Database storage used" hidden></progress>
-          <p><small>Limit is configured manually and must be updated when the Cloudflare plan changes. This is the limit for the application database, not total account storage.</small></p>
-        </section>
-        <section id="backup-status-section" class="card" hidden>
-          <div class="history-controls">
-            <h2>Backup health</h2>
-            <button type="button" id="backup-status-refresh" class="secondary-button">Refresh status</button>
-          </div>
-          <p id="backup-status-message" role="status"></p>
-        </section>
-        <section id="password-requests-section" class="card" hidden>
-          <div class="history-controls">
-            <h2>Password Reset Requests</h2>
-            <button type="button" id="password-requests-refresh" class="secondary-button">Refresh requests</button>
-          </div>
-          <p>Requests are unverified. Confirm the player's identity before resetting their password.</p>
-          <p id="password-requests-status" role="status" aria-live="polite"></p>
-          <div id="password-requests-list"></div>
         </section>
         <section id="auth-audit-section" class="card">
           <div class="history-controls">

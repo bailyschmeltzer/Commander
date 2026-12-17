@@ -505,6 +505,21 @@ button[type="submit"] {
   }
 }
 
+.admin-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 20px;
+}
+
+.admin-overview-grid h3 {
+  margin: 0 0 10px;
+}
+
+.admin-overview-grid section {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 #auth-audit-section h2 {
   margin: 0;
 }
