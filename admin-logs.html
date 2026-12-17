@@ -61,6 +61,15 @@
       </header>
       <!-- Primary page content. -->
       <main>
+        <section id="database-usage-section" class="card" hidden>
+          <div class="history-controls">
+            <h2>Database usage</h2>
+            <button type="button" id="database-usage-refresh" class="secondary-button">Refresh usage</button>
+          </div>
+          <p id="database-usage-message" role="status" aria-live="polite"></p>
+          <progress id="database-usage-progress" max="100" value="0" aria-label="Database storage used" hidden></progress>
+          <p><small>Limit is configured manually and must be updated when the Cloudflare plan changes. This is the limit for the application database, not total account storage.</small></p>
+        </section>
         <section id="backup-status-section" class="card" hidden>
           <div class="history-controls">
             <h2>Backup health</h2>

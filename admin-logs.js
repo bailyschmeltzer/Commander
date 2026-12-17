@@ -21,6 +21,33 @@
   const backupSection = document.getElementById('backup-status-section');
   const backupMessage = document.getElementById('backup-status-message');
   let backupRequest = 0;
+  const databaseSection = document.getElementById('database-usage-section');
+  const databaseMessage = document.getElementById('database-usage-message');
+  const databaseProgress = document.getElementById('database-usage-progress');
+  let databaseRequest = 0;
+
+  async function loadDatabaseUsage() {
+    const requestId = ++databaseRequest;
+    databaseSection.hidden = !activeAdmin;
+    databaseProgress.hidden = true;
+    if (!activeAdmin) return;
+    databaseMessage.textContent = 'Checking database usage...';
+    try {
+      const response = await fetch('/api/admin/database-usage', { credentials: 'same-origin', cache: 'no-store' });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || `Unable to load database usage (HTTP ${response.status}).`);
+      if (requestId !== databaseRequest) return;
+      if (!Number.isSafeInteger(body.sizeBytes) || body.sizeBytes < 0 || !Number.isSafeInteger(body.limitBytes) || body.limitBytes <= 0) {
+        throw new Error('Database usage response is invalid.');
+      }
+      const percent = body.sizeBytes / body.limitBytes * 100;
+      databaseMessage.textContent = `${(body.sizeBytes / 1000000).toFixed(2)} MB of ${(body.limitBytes / 1000000).toLocaleString()} MB used (${percent.toFixed(2)}%).`;
+      databaseProgress.value = Math.min(percent, 100);
+      databaseProgress.hidden = false;
+    } catch (error) {
+      if (requestId === databaseRequest) databaseMessage.textContent = error.message || 'Unable to load database usage.';
+    }
+  }
 
   async function loadBackupStatus() {
     const requestId = ++backupRequest;
@@ -410,12 +437,14 @@
 
   document.getElementById('password-requests-refresh').addEventListener('click', loadRequests);
   document.getElementById('backup-status-refresh')?.addEventListener('click', loadBackupStatus);
+  document.getElementById('database-usage-refresh').addEventListener('click', loadDatabaseUsage);
   window.addEventListener('commander:auth', (event) => {
     const user = event.detail?.user || null;
     activeAdmin = user?.isAdmin ? user : null;
     loadAccounts(user);
     loadRequests();
     loadBackupStatus();
+    loadDatabaseUsage();
   });
   window.setInterval(() => {
     if (activeAdmin && document.visibilityState === 'visible') loadRequests();

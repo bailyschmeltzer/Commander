@@ -279,6 +279,10 @@ npx wrangler deploy --config wrangler.production.jsonc --dry-run
 This does not test production bindings or
 the application runtime. Staging must use a separate Worker, separate D1
 database, and separate secrets; never test writes against production D1.
+The admin database-usage panel reads the application database's live D1 size
+and compares it with `D1_DATABASE_LIMIT_BYTES` in `wrangler.production.jsonc`.
+The limit is manually configured; update it and deploy when the Workers plan
+changes. It is the per-database limit, not the account-wide storage allowance.
 Before cutover, configure the production roster, session secret, and private
 administrator verifier securely. The production roster should include all
 players found in the game backup; do not copy preview credential records:

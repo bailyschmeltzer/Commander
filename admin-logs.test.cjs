@@ -5,6 +5,31 @@ const { test } = require('node:test');
 
 const source = fs.readFileSync(`${__dirname}\\admin-logs.js`, 'utf8');
 
+test('database usage displays current values and reports refresh failures', async () => {
+  const definition = source.match(/^  async function loadDatabaseUsage\(\) \{[\s\S]*?^  \}/m);
+  assert.ok(definition);
+  let response = { ok: true, json: async () => ({ sizeBytes: 11100160, limitBytes: 500000000 }) };
+  const context = vm.createContext({
+    activeAdmin: { isAdmin: true }, databaseRequest: 0,
+    databaseSection: {}, databaseMessage: {}, databaseProgress: {},
+    fetch: async () => response,
+  });
+  vm.runInContext(definition[0], context);
+  await context.loadDatabaseUsage();
+  assert.match(context.databaseMessage.textContent, /11\.10 MB of 500 MB used \(2\.22%\)/);
+  assert.equal(context.databaseProgress.hidden, false);
+  response = { ok: true, json: async () => ({ sizeBytes: 2000000000, limitBytes: 10000000000 }) };
+  await context.loadDatabaseUsage();
+  assert.match(context.databaseMessage.textContent, /20\.00%/);
+  response = { ok: false, status: 503, json: async () => ({ error: 'Database size limit is not configured correctly.' }) };
+  await context.loadDatabaseUsage();
+  assert.match(context.databaseMessage.textContent, /not configured/);
+  assert.equal(context.databaseProgress.hidden, true);
+  context.activeAdmin = null;
+  await context.loadDatabaseUsage();
+  assert.equal(context.databaseSection.hidden, true);
+});
+
 test('older failed requests receive understandable explanations', () => {
   const definition = source.match(/^  function failureExplanation\(entry\) \{[\s\S]*?^  \}/m);
   assert.ok(definition);

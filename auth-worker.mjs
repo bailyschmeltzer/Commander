@@ -362,8 +362,9 @@ async function handleRequest(request, env, context) {
     const isDeckOwners = url.pathname === '/api/decks/owners';
     const isDeckCards = url.pathname === '/api/deck-cards';
     const isBackupStatus = url.pathname === '/api/admin/backup-status' || url.pathname === '/api/backup-status/report';
+    const isDatabaseUsage = url.pathname === '/api/admin/database-usage';
     const isRecovery = url.pathname === '/api/recovery';
-    if (!isAdminPage && !isAuthPath && !isAuditWrite && !isAuditRead && !isGameRead && !isGameWrite && !isPowerWrite && !isCardLookup && !isRecords && !isDrafts && !isLiveGame && !isDeckDetail && !isDeckHistory && !isDeckOwners && !isDeckCards && !isBackupStatus && !isRecovery) return env.ASSETS.fetch(request);
+    if (!isAdminPage && !isAuthPath && !isAuditWrite && !isAuditRead && !isGameRead && !isGameWrite && !isPowerWrite && !isCardLookup && !isRecords && !isDrafts && !isLiveGame && !isDeckDetail && !isDeckHistory && !isDeckOwners && !isDeckCards && !isBackupStatus && !isDatabaseUsage && !isRecovery) return env.ASSETS.fetch(request);
     try {
       if (url.pathname === '/api/backup-status/report') {
         if (request.method !== 'POST') return json({ error: 'Method not allowed.' }, 405, { Allow: 'POST' });
@@ -433,6 +434,20 @@ async function handleRequest(request, env, context) {
         }
         const backup = await env.GAMES_DB.prepare('SELECT completed_at, run_id FROM backup_status WHERE id = ?').bind(1).first();
         return json({ configured: true, backup: backup || null });
+      }
+      if (isDatabaseUsage) {
+        if (request.method !== 'GET') return json({ error: 'Method not allowed.' }, 405, { Allow: 'GET' });
+        const player = await readSession(request, players, env);
+        if (!player?.isAdmin) return json({ error: 'Administrator login required.' }, 403);
+        const configuredLimit = env.D1_DATABASE_LIMIT_BYTES;
+        const limitBytes = typeof configuredLimit === 'string' && /^[1-9]\d*$/.test(configuredLimit) ? Number(configuredLimit) : NaN;
+        if (!Number.isSafeInteger(limitBytes)) return json({ error: 'Database size limit is not configured correctly.' }, 503);
+        const result = await env.GAMES_DB.prepare('SELECT 1').run();
+        const sizeBytes = result?.meta?.size_after;
+        if (!result?.success || !Number.isSafeInteger(sizeBytes) || sizeBytes < 0) {
+          throw new Error('D1 did not return a valid database size');
+        }
+        return json({ sizeBytes, limitBytes });
       }
       if (isDeckCards) {
         const player = await readSession(request, players, env);
