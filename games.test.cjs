@@ -1546,6 +1546,22 @@ test('records derive from games, accept manual values, and keep the best', async
   assert.equal(all.at(-1).isCustom, true);
 });
 
+test('longest win streak counts consecutive wins and draws break streaks', async () => {
+  const { computeRecords } = await import('./records-service.mjs');
+  const games = [
+    { id: 'one', date: '2026-01-01', playerRows: [{ player: 'Alex', place: 1, commander: 'Atraxa' }] },
+    { id: 'two', date: '2026-01-02', playerRows: [{ player: 'Alex', place: 1, commander: 'Atraxa' }] },
+    { id: 'three', date: '2026-01-03', result: 'draw', playerRows: [{ player: 'Alex', place: 1, commander: 'Atraxa' }] },
+    { id: 'four', date: '2026-01-04', playerRows: [{ player: 'Alex', place: 1, commander: 'Atraxa' }] },
+  ];
+
+  const record = computeRecords(games, []).find((entry) => entry.key === 'longest-win-streak');
+  assert.equal(record.value, '2');
+  assert.equal(record.unit, 'games');
+  assert.equal(record.holder, 'Alex');
+  assert.equal(record.date, '2026-01-02');
+});
+
 test('drawn-game kill credits cannot exceed actual eliminations', async () => {
   const { validateGameEntry } = await import('./game-entry-service.mjs');
   const rows = [

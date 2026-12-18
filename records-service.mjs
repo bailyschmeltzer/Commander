@@ -8,6 +8,7 @@ export const RECORD_DEFINITIONS = [
   { key: 'highest-life-total', title: 'Highest Life Total', unit: 'life' },
   { key: 'most-commander-damage', title: 'Most Commander Damage', unit: 'damage' },
   { key: 'longest-game', title: 'Longest Game', unit: 'minutes' },
+  { key: 'longest-win-streak', title: 'Longest Win Streak', unit: 'games' },
   { key: 'fastest-elimination', title: 'Fastest Elimination', unit: 'turns', lowerIsBetter: true },
 ];
 
@@ -86,6 +87,29 @@ function gameCandidates(raw) {
   return found;
 }
 
+function longestWinStreak(rawGames) {
+  const games = rawGames.map((raw, index) => ({ game: buildGameRecord(raw), index }))
+    .filter((entry) => entry.game)
+    .sort((a, b) => a.game.date.localeCompare(b.game.date) || a.index - b.index);
+  const streaks = new Map();
+  let best = null;
+  games.forEach(({ game }) => {
+    game.rows.forEach((row) => {
+      if (!row.player) return;
+      const current = streaks.get(row.player) || 0;
+      const next = row.place === 1 && game.view.result !== 'draw' ? current + 1 : 0;
+      streaks.set(row.player, next);
+      if (next > (best?.number || 0)) {
+        best = candidate({
+          value: next, holder: row.player, commander: row.commander, date: game.date,
+          notes: `${next} consecutive wins`,
+        });
+      }
+    });
+  });
+  return best;
+}
+
 function present(row, source) {
   return {
     id: row.id, key: row.key, title: row.title, unit: row.unit, value: row.value, holder: row.holder,
@@ -96,9 +120,11 @@ function present(row, source) {
 export function computeRecords(rawGames, storedRows) {
   const stored = new Map(storedRows.map((row) => [row.id, row]));
   const perGame = rawGames.map(gameCandidates);
+  const bestWinStreak = longestWinStreak(rawGames);
   const core = RECORD_DEFINITIONS.map((definition) => {
     const saved = stored.get(definition.key);
     let best = saved ? candidate({ ...saved, source: 'manual' }) : null;
+    if (definition.key === 'longest-win-streak') best = better(best, bestWinStreak, definition);
     perGame.forEach((found) => { best = better(best, found.get(definition.key) || null, definition); });
     return present({
       id: definition.key, key: definition.key, title: definition.title, unit: definition.unit,
