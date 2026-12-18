@@ -22,6 +22,15 @@ export function mapDeckCard(card) {
   };
 }
 
+export function mapRecommendationCard(card) {
+  const usd = card.prices?.usd;
+  return {
+    ...mapDeckCard(card),
+    priceUsd: typeof usd === 'string' && /^\d+(?:\.\d{1,2})?$/.test(usd) && Number.isFinite(Number(usd))
+      ? usd : null,
+  };
+}
+
 function search(query, options = {}) {
   return `${SCRYFALL}/cards/search?${new URLSearchParams({ q: query, ...options })}`;
 }
@@ -98,7 +107,8 @@ function commanderThemeQuery(value) {
   return '';
 }
 
-export async function searchDeckRecommendations(category, identity, page, filters = {}, fetchImpl = fetch) {
+export async function searchDeckRecommendations(category, identity, page, filters = {}, fetchImpl = fetch,
+  { catalogSearch = null, upstream = (load) => load() } = {}) {
   if (!Object.hasOwn(RECOMMENDATION_QUERIES, category) || !/^(?:c|w?u?b?r?g?)$/.test(identity || '') || !identity) {
     return { error: 'Invalid recommendation category or color identity.' };
   }
@@ -154,17 +164,20 @@ export async function searchDeckRecommendations(category, identity, page, filter
   ].filter(Boolean).join(' ');
   const options = { unique: 'cards', order: sort || 'edhrec', page: String(pageNumber) };
   if (sort === 'usd') options.dir = 'asc';
-  const result = await scryfallJson(fetchImpl, search(query, options));
+  if (catalogSearch) {
+    const local = await catalogSearch({
+      category, identity, page: pageNumber,
+      filters: { maxPrice, cardType, minManaValue, maxManaValue, rarity, excludeGameChangers, sort, subtype, ability, commanderThemes },
+    });
+    if (local !== null) return local;
+  }
+  const result = await upstream(() => scryfallJson(fetchImpl, search(query, options)));
   if (!result) return { cards: [], hasMore: false };
   if (!Array.isArray(result.data) || typeof result.has_more !== 'boolean') {
     throw new ScryfallError('Invalid Scryfall recommendation response.');
   }
   const colors = new Set(identity.toUpperCase().replace('C', ''));
-  const cards = result.data.map((raw) => ({
-    ...mapDeckCard(raw),
-    priceUsd: typeof raw.prices?.usd === 'string' && /^\d+(?:\.\d{1,2})?$/.test(raw.prices.usd) && Number.isFinite(Number(raw.prices.usd))
-      ? raw.prices.usd : null,
-  })).filter((card) =>
+  const cards = result.data.map(mapRecommendationCard).filter((card) =>
     card.isCommanderLegal && !card.isBanned && !card.isToken && card.colorIdentity.every((color) => colors.has(color))
     && (!excludeGameChangers || !card.isGameChanger)
     && (sort !== 'usd' || card.priceUsd !== null)

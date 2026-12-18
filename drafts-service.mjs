@@ -5,6 +5,21 @@ const FUNNY = new Set(['ugl', 'unh', 'ust', 'unf']);
 const COLORS = new Set(['W', 'U', 'B', 'R', 'G']);
 let setsCache;
 
+export function mapDraftSets(data, now = Date.now()) {
+  if (!Array.isArray(data)) throw new ScryfallError('Scryfall returned an invalid set catalog.');
+  const year = new Date(now).getUTCFullYear();
+  const sets = data.filter((set) => {
+    const code = String(set.code || '').toLowerCase();
+    const releaseYear = Number.parseInt(String(set.released_at || '').slice(0, 4), 10);
+    return !set.digital && /^[a-z0-9]{3}$/.test(code)
+      && (TYPES.has(set.set_type) || FUNNY.has(code))
+      && Number.isFinite(releaseYear) && releaseYear <= year && typeof set.name === 'string' && set.name.trim();
+  }).map((set) => ({ code: set.code.toLowerCase(), name: set.name.trim(), releasedAt: set.released_at }))
+    .sort((a, b) => b.releasedAt.localeCompare(a.releasedAt) || a.name.localeCompare(b.name));
+  if (!sets.length) throw new ScryfallError('The official set list is empty.');
+  return sets;
+}
+
 export async function fetchDraftSets(fetchImpl = fetch, now = Date.now()) {
   if (setsCache && now - setsCache.time < 86400000) return setsCache.sets;
   let response;
@@ -17,17 +32,7 @@ export async function fetchDraftSets(fetchImpl = fetch, now = Date.now()) {
   }
   if (!response.ok) throw new ScryfallError(`Scryfall set lookup failed (${response.status}).`);
   const body = await response.json();
-  if (!Array.isArray(body.data)) throw new ScryfallError('Scryfall returned an invalid set catalog.');
-  const year = new Date(now).getUTCFullYear();
-  const sets = body.data.filter((set) => {
-    const code = String(set.code || '').toLowerCase();
-    const releaseYear = Number.parseInt(String(set.released_at || '').slice(0, 4), 10);
-    return !set.digital && /^[a-z0-9]{3}$/.test(code)
-      && (TYPES.has(set.set_type) || FUNNY.has(code))
-      && Number.isFinite(releaseYear) && releaseYear <= year && typeof set.name === 'string' && set.name.trim();
-  }).map((set) => ({ code: set.code.toLowerCase(), name: set.name.trim(), releasedAt: set.released_at }))
-    .sort((a, b) => b.releasedAt.localeCompare(a.releasedAt) || a.name.localeCompare(b.name));
-  if (!sets.length) throw new ScryfallError('The official set list is empty.');
+  const sets = mapDraftSets(body.data, now);
   setsCache = { time: now, sets };
   return sets;
 }

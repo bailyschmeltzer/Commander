@@ -30,6 +30,42 @@ test('database usage displays current values and reports refresh failures', asyn
   assert.equal(context.databaseSection.hidden, true);
 });
 
+test('catalog status displays setup, refresh timestamps and failures', async () => {
+  const definition = source.match(/^  async function loadCatalogStatus\(\) \{[\s\S]*?^  \}/m);
+  assert.ok(definition);
+  let body = { configured: false };
+  const context = vm.createContext({
+    activeAdmin: { isAdmin: true }, catalogRequest: 0, catalogSection: {}, catalogMessage: {},
+    fetch: async () => ({ ok: true, json: async () => body }),
+  });
+  vm.runInContext(definition[0], context);
+  await context.loadCatalogStatus();
+  assert.match(context.catalogMessage.textContent, /not configured/);
+  body = { configured: true, imported: false };
+  await context.loadCatalogStatus();
+  assert.match(context.catalogMessage.textContent, /not been imported/);
+  body = { configured: true, imported: true, sizeBytes: 1000000, refreshed: {
+    cards: '2026-01-01T00:00:00Z', prices: '2026-01-02T00:00:00Z', auxiliary: '2026-01-03T00:00:00Z',
+  }, listsRefreshedAt: null };
+  await context.loadCatalogStatus();
+  assert.match(context.catalogMessage.textContent, /1\.00 MB.*cards.*prices.*tags and rulings/);
+  assert.match(context.catalogMessage.textContent, /price refresh is over 8 days old/);
+  assert.match(context.catalogMessage.textContent, /set and keyword lists are missing/);
+  body.refreshed.prices = new Date().toISOString();
+  body.listsRefreshedAt = new Date(Date.now() - 86400000).toISOString();
+  await context.loadCatalogStatus();
+  assert.match(context.catalogMessage.textContent, /set and keyword lists are stale/);
+  body.listsRefreshedAt = new Date().toISOString();
+  await context.loadCatalogStatus();
+  assert.doesNotMatch(context.catalogMessage.textContent, /Warning/);
+  body.refreshed.prices = 'invalid';
+  await context.loadCatalogStatus();
+  assert.match(context.catalogMessage.textContent, /invalid/);
+  context.activeAdmin = null;
+  await context.loadCatalogStatus();
+  assert.equal(context.catalogSection.hidden, true);
+});
+
 test('older failed requests receive understandable explanations', () => {
   const definition = source.match(/^  function failureExplanation\(entry\) \{[\s\S]*?^  \}/m);
   assert.ok(definition);

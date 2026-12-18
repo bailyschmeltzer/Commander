@@ -33,6 +33,11 @@
       "binding": "GAMES_DB",
       "database_name": "commander-audit-local",
       "database_id": "086336dd-d67f-4c10-b958-a9a839a1e06c"
+    },
+    {
+      "binding": "SCRYFALL_DB",
+      "database_name": "commander-scryfall-local",
+      "database_id": "9f8c7d6e-5a4b-4c3d-8e2f-1a0b9c8d7e6f"
     }
   ],
   "observability": {

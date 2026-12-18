@@ -137,7 +137,8 @@ Completed games are saved to History. Run `npm run auth:db` to add its tables to
 an existing local database. Saving requires login and a working connection.
 Live games support two to six players in clockwise seat order. Starting life can
 be changed during setup. Every commander name, including historical suggestions,
-is checked against Scryfall and must match a real card before starting a game.
+must match a real card before starting a game. When configured, the local
+catalog is checked first; missing names are verified with Scryfall.
 Unsaved changes are kept in a browser recovery copy when possible; conflicts do
 not overwrite the server game. Download the recovery copy before choosing the
 server version if it is needed. Older browser-local games can be restored
@@ -265,7 +266,16 @@ is upgraded.
 `migrations/scryfall-catalog.sql` defines a separate catalog for card printings,
 prices, tags, taggings and rulings. Card JSON retains image URLs; prices are
 stored separately so later price changes need not rewrite card metadata.
-The application does not yet read this catalog.
+When `SCRYFALL_DB` is configured, exact card, token, collection, artwork,
+ruling, new commander-name lookups, and custom blink/flicker
+recommendations (including rarity, mana-value and game-changer filters), as well as the
+Commander ban list, use it first
+and fall back to Scryfall when the catalog cannot
+resolve the request. Catalog recommendations select a local English printing,
+which can have different artwork and price from Scryfall's selected printing.
+The draft set list and keyword catalogs also use separately refreshed local data
+when it is less than 24 hours old; otherwise they fall back to Scryfall.
+The binding is currently local only; production does not yet use this catalog.
 
 Download the four Scryfall JSONL gzip snapshots into a new local directory,
 then import them into a new SQLite file:
@@ -273,6 +283,7 @@ then import them into a new SQLite file:
 ```
 node scripts\download-scryfall-catalog.cjs --directory <new-snapshot-directory>
 node scripts\import-scryfall-catalog.cjs --database <new-catalog.sqlite> --snapshot-dir <new-snapshot-directory>
+node scripts\refresh-scryfall-lists.cjs --database <new-catalog.sqlite>
 ```
 
 The downloader checks the published compressed sizes, gzip and JSONL contents,
@@ -286,9 +297,12 @@ upstream data is complete.
 The `scryfall-snapshot-test` GitHub Actions workflow also downloads all four
 snapshots and imports them into a temporary runner-local SQLite file. It runs on
 pushes to `test/scryfall-catalog-snapshot-*` branches; manual dispatch is
-available after the workflow exists on the default branch. It has no schedule,
-production database credentials, or persistent catalog output. It requires at
-least 7 GB of free runner storage.
+available after the workflow exists on the default branch. Once merged, it
+also validates a fresh snapshot and compares representative flicker searches
+with Scryfall weekly. It has no production database
+credentials or persistent catalog output: this schedule validates imports but
+does not refresh the deployed catalog. It requires at least 7 GB of free
+runner storage.
 
 The initial importer refuses to replace an existing file. It can also use four
 manually supplied snapshots, without manifest verification:
@@ -353,16 +367,30 @@ For isolated import testing, export a completed local catalog to a new SQL file:
 node scripts\export-scryfall-d1.cjs --database <existing-catalog.sqlite> --output <new-file.sql>
 ```
 
+The command reports the SHA-256 digest. To verify and restore that export into
+a new local SQLite file for isolated staging:
+
+```
+node scripts\import-scryfall-export.cjs --input <new-file.sql> --output <new-catalog.sqlite> --sha256 <digest>
+```
+
+The local restore accepts this project's export format, verifies the digest,
+catalog provenance and foreign keys, and removes its new output on failure.
+It never overwrites an existing database or writes to remote D1.
+
 The export includes the schema, checks foreign keys, batches statements within
 D1's SQL length limit, and splits oversized values across statements. It
 refuses files larger than D1's 5 GiB import limit and removes a partial export
 on failure. A representative export has been imported into the local D1
-emulator; the full-size export and remote import have not been tested. Use
+emulator. A full-size local snapshot containing 552,224 cards produced a
+3,304,684,619-byte SQL export, which was reimported into isolated SQLite with
+matching table counts, foreign keys, and sample cards. This does not test a
+full-size D1 import. Use
 only a new, empty, disposable database: the export is not resumable, and a
 failed or interrupted import must not be blindly retried against the same
 database.
 
-Downloading and refreshes are not yet scheduled. A SQLite file cannot be
+Catalog updates are not yet scheduled. A SQLite file cannot be
 uploaded directly to D1; remote import, incremental D1 updates, and search
 compatibility require separate implementation and testing before launch.
 
@@ -679,3 +707,177 @@ Rebuilt on the auth worker with per-page controllers (app.js is now about 1,200 
 At this stage, remaining local-state pages were Game Tracker, Live Tracker, and Deck Builder.
 
 Update: Game Tracker, Live Tracker, and Deck Builder are server-backed.
+
+## Scryfall catalog refresh
+
+The catalog is separate from the game database. To prepare an update locally,
+first download a verified snapshot, then stage a refresh and produce a change
+plan:
+
+```powershell
+node scripts\download-scryfall-catalog.cjs --directory <new-snapshot-directory>
+node scripts\stage-scryfall-refresh.cjs --database <existing-catalog.sqlite> --snapshot-dir <new-snapshot-directory> --output <new-staged.sqlite>
+node scripts\plan-scryfall-d1-refresh.cjs --database <existing-catalog.sqlite> --staged <new-staged.sqlite> --output <new-plan.jsonl>
+node scripts\verify-scryfall-d1-plan.cjs <new-plan.jsonl>
+```
+
+The stage is a separate copy; the existing catalog is not changed. Removals
+require review and approval as reported by the staging command. The plan
+contains row-level before/after values and a SHA-256 digest; it does not apply
+changes to D1. The verifier checks the digest, operation ordering, row shapes,
+and counts; it does not validate or modify a remote database. Remote synchronization, scheduled catalog updates, and production catalog
+binding are not yet implemented.
+
+To prepare an isolated replacement using the existing refresh rules and an
+export checksum in one local operation:
+
+```
+node scripts\prepare-scryfall-candidate.cjs --database <existing-catalog.sqlite> --snapshot-dir <new-snapshot-directory> --output <new-candidate.sqlite> --sql-output <new-candidate.sql>
+```
+
+The candidate retains the weekly price policy and removal-approval checks.
+Add `--refresh-lists yes` to fetch and verify the authoritative set and keyword
+catalogs before exporting. This changes only the candidate; a failed list
+refresh discards it. Existing catalogs without the new list table are upgraded
+in the candidate, leaving the original untouched. Alternatively, refresh a
+local catalog explicitly with `node scripts\refresh-scryfall-lists.cjs
+--database <catalog.sqlite>`. The operation replaces all four lists in one
+transaction only after all responses pass validation.
+Optional `--cards-review-file`, `--cards-approval`,
+`--auxiliary-review-file`, and `--auxiliary-approval` options work as in the
+staging command. The SQL export is intended for a separate, empty D1 database;
+creating that database, importing it, and switching the Worker are not yet
+automated.
+
+One full snapshot was exported to a 3.3 GB SQL file and restored into a new
+local SQLite database with the streaming checksum verifier, including 552,224
+cards and matching price rows. Preparing a replacement from the same snapshot
+also produced an identical export; this was a no-change refresh, not a test of
+a full-size update. A small isolated local D1 binding exercised the catalog
+status query and a child-tag flicker search. These checks do not establish that
+a full import works in remote D1 or measure its latency or cost.
+The full-size export test preceded the ban-list index; regenerate exports from
+the current schema before using them.
+
+The admin overview reports whether the catalog is bound and imported, its D1
+size, the last recorded card, price, and tag/ruling refresh times, and a warning
+when the last price refresh is more than eight days old. It also warns when
+the set and keyword lists are missing or at least 24 hours old. These
+timestamps do not prove an automated refresh is running or current. Check
+workflow failures and D1 metrics for rows read, latency, and storage separately.
+
+For staging, use a separate Worker with its own application and catalog D1
+databases and separate secrets. Import only into an empty catalog database,
+verify the import counts and representative search results, and exercise both
+catalog hits and Scryfall fallback before binding the catalog to the live app.
+Never point a test Worker at production databases.
+
+After creating and identifying separate staging resources, generate a new
+config locally (this does not create resources or deploy):
+
+```powershell
+node scripts\create-scryfall-staging-config.cjs --worker <new-name-ending-in-staging> --games-name <staging-games-name> --games-id <staging-games-uuid> --catalog-name <staging-catalog-name> --catalog-id <staging-catalog-uuid> --login-namespace <unique-integer> --reset-namespace <unique-integer> --output <new-config-path>
+```
+
+The generator rejects the production database names and IDs recorded in
+`wrangler.production.jsonc`, duplicate staging databases, and the recorded
+production rate-limit namespaces. Before using it, verify the production
+configuration is current and independently verify the Worker name, D1 names
+and IDs, and account-wide uniqueness of both rate-limit namespaces. It cannot
+inspect remote resources. The generated configuration has no route,
+workers.dev URL, cron, or secret values; review it against production for any
+new required bindings, create independent staging secrets, and choose a
+protected test endpoint before deployment. Review and authorize all remote
+resource creation, imports, and deployment separately.
+
+If an import or refresh fails or is interrupted, do not switch traffic to the
+candidate or blindly retry against a partially written database. Inspect the
+failure and preserve the verified snapshot and plan. Rebuild a fresh isolated
+candidate from a verified export, recheck counts and searches, and switch only
+after validation. A deployed app can be returned to Scryfall-only operation
+by removing its catalog binding and deploying the reviewed configuration; this
+is a deployment and requires separate authorization. Database rollback and
+Worker rollback are separate operations. Configure and test alerts on catalog
+storage, read volume, latency, and failed or stale refreshes before launch;
+the admin status display alone does not send alerts.
+
+### R2 mirror and pending candidates
+
+The verified SQLite mirror can be compressed and restored with:
+
+```
+node scripts\scryfall-mirror.cjs pack <catalog.sqlite> <new-mirror.gz> <new-manifest.json>
+node scripts\scryfall-mirror.cjs unpack <new-restored.sqlite> <mirror.gz> <manifest.json>
+```
+
+Both operations refuse to overwrite existing files. The manifest contains
+compressed and uncompressed SHA-256 digests and sizes; restore also checks
+SQLite integrity, foreign keys, provenance, and card/price counts. A full-size
+552,224-card catalog compressed to about 358 MB and passed a local round trip.
+The R2 bucket must remain private. Treat the manifest and archive as a pair;
+the checksums detect corruption, not an attacker who can replace both.
+
+The `scryfall-r2-candidate` workflow prepares a **pending** candidate in R2,
+not a live update. It has a daily schedule but does nothing unless the workflow
+is on the default branch and the `SCRYFALL_R2_REFRESH_ENABLED` repository
+variable is explicitly set to `true`. It needs a private R2 Standard bucket
+named by `SCRYFALL_R2_BUCKET`, `CLOUDFLARE_ACCOUNT_ID`, and bucket-scoped R2
+Object Read and Write credentials in `SCRYFALL_R2_ACCESS_KEY_ID` and
+`SCRYFALL_R2_SECRET_ACCESS_KEY` secrets. Never put credentials in the
+repository or chat. The runner needs at least 13 GB free disk space.
+
+Dispatch `bootstrap` only for an empty initial mirror. After a successful
+initial import and separately authorized deployment, retain the matching
+`scryfall/pending/mirror.gz` and `manifest.json` as
+`scryfall/active/mirror.gz` and `manifest.json`. Scheduled refreshes restore
+and verify that active mirror, preserve the weekly price policy, and publish
+one pending candidate. They refuse to overwrite pending objects, and refuse
+new uploads if the bucket listing plus candidate would exceed 9 GB. Partial
+uploads remain pending for explicit inspection and cleanup. The cap applies
+only to this bucket and does not guarantee a free bill: other buckets,
+incomplete multipart uploads, daily peak accounting, and other R2 operations
+also count.
+
+The pending archive, manifest, compressed SQL, and candidate metadata are not
+automatically imported, activated, or deployed. Verify the compressed and
+uncompressed SQL SHA-256 values in `candidate.json`, import into a separate
+empty D1 database, run staging checks, and use the existing reviewed deployment
+path to switch bindings. Retain the previous verified mirror and database until
+the switch is confirmed. Update the active R2 archive and manifest as a pair
+only after the matching D1 candidate is live; mismatched pairs fail verification.
+Then explicitly clear only the reviewed pending objects before another refresh.
+Removal-review failures require the existing manual review process. This
+workflow and its R2 permissions have not yet been tested against remote R2.
+
+## Database-first search coverage
+
+The remaining searches still use Scryfall: card and token autocomplete, deck
+recommendations other than supported custom blink/flicker searches (including
+other oracle tags, rules text, prices and filters),
+random commander selection and keyword reminders.
+Fuzzy rulings and catalog misses also use Scryfall.
+Image URLs continue to load the images externally.
+
+Before moving each remaining search to D1, implement indexes and import/refresh
+support for its data, then compare its matches, ordering, pagination and filter
+semantics with Scryfall. In particular, prefix-only matching is not sufficient
+for autocomplete; tag and recommendation searches must include all matching
+cards without scanning the entire printings catalog or silently omitting results.
+Oracle tags can have child tags; looking up only a parent tag's direct taggings
+misses cards assigned to its descendants.
+The indexed Commander ban list matched all 83 card and face names returned by
+Scryfall in a full-catalog comparison.
+In a full-catalog comparison for Commander-legal paper flicker cards, local
+membership and order matched Scryfall for 189 cards, across representative
+color identities, two pages, all rarity filters, and representative combined
+filters. Selecting a local English printing differed from Scryfall's selected
+printing for 92 of the first 175 results; price and artwork follow the selected
+local printing.
+
+Run `node scripts\check-scryfall-search-parity.cjs --database <catalog.sqlite>`
+to repeat these public-query comparisons against Scryfall. It checks matching
+oracle IDs (or names for cards without an oracle ID), ordering and pagination
+and reports printing differences and local SQLite timings. It does not measure
+remote D1 latency or row-read costs.
+The separately refreshed keyword catalogs and set list matched the live
+Scryfall responses in a local comparison. This does not test remote D1.

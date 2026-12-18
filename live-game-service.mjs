@@ -1,6 +1,7 @@
 import { buildGameRecord } from './games-service.mjs';
 import { verifyCommanders } from './game-entry-service.mjs';
 import { lookupCardName } from './commanders-service.mjs';
+import { catalogCardName } from './scryfall-catalog-service.mjs';
 
 const MAX_PLAYERS = 6;
 const MAX_UNDO = 50;
@@ -45,7 +46,7 @@ export async function writeLiveGame(db, username, input) {
   return { revision };
 }
 
-export async function validateLiveCommanders(db, input, lookupCard) {
+export async function validateLiveCommanders(db, input, lookupCard, catalogDb) {
   if (!Array.isArray(input) || input.length < 2 || input.length > MAX_PLAYERS) {
     return { error: `Add between 2 and ${MAX_PLAYERS} players.`, status: 400 };
   }
@@ -65,7 +66,9 @@ export async function validateLiveCommanders(db, input, lookupCard) {
     firstRequest = false;
     return fetch(...args);
   };
-  const error = await verifyCommanders(rows, [], lookupCard || ((name) => lookupCardName(name, rateLimitedFetch)));
+  const fallback = lookupCard || ((name) => lookupCardName(name, rateLimitedFetch));
+  const lookup = catalogDb ? async (name) => (await catalogCardName(catalogDb, name)) || fallback(name) : fallback;
+  const error = await verifyCommanders(rows, [], lookup);
   return error || { rows };
 }
 

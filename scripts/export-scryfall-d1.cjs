@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
+const { createHash } = require('node:crypto');
 
 const schema = path.join(__dirname, '..', 'migrations', 'scryfall-catalog.sql');
 const tables = [
@@ -9,6 +10,7 @@ const tables = [
   ['scryfall_tags', ['id', 'type', 'slug', 'data']],
   ['scryfall_taggings', ['tag_id', 'target_id', 'data']],
   ['scryfall_rulings', ['oracle_id', 'data']],
+  ['scryfall_lists', ['name', 'data', 'refreshed_at']],
   ['scryfall_import', ['id', 'completed_at', 'counts', 'snapshots', 'prices_refreshed_at', 'prices_snapshot',
     'cards_refreshed_at', 'cards_snapshot', 'auxiliary_refreshed_at', 'auxiliary_snapshots']],
 ];
@@ -69,6 +71,7 @@ function exportCatalog(config) {
     descriptor = fs.openSync(config.output, 'wx');
     created = true;
     let bytes = 0;
+    const digest = createHash('sha256');
     let bufferedBytes = 0;
     let buffer = [];
     function flush() {
@@ -87,6 +90,7 @@ function exportCatalog(config) {
       if (statement && size > maxStatementBytes) throw new Error('Catalog row exceeds D1 SQL statement limit');
       if (bytes + size > maxFileBytes) throw new Error('SQL export exceeds the D1 import file size limit');
       bytes += size;
+      digest.update(text);
       bufferedBytes += size;
       buffer.push(text);
       if (bufferedBytes >= 1024 * 1024) flush();
@@ -152,7 +156,7 @@ function exportCatalog(config) {
     fs.closeSync(descriptor);
     descriptor = undefined;
     db.exec('COMMIT');
-    return { bytes, counts: exported };
+    return { bytes, counts: exported, sha256: digest.digest('hex') };
   } catch (error) {
     if (descriptor !== undefined) fs.closeSync(descriptor);
     if (created) fs.unlinkSync(config.output);
@@ -179,4 +183,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { exportCatalog };
+module.exports = { exportCatalog, tables };

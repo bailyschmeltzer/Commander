@@ -1316,6 +1316,61 @@ test('live game API requires login and same-origin writes', async () => {
   assert.equal(invalid.status, 400);
 });
 
+test('live and saved game commander validation uses the catalog and falls back for suggestions', async () => {
+  const { default: worker } = await import('./auth-worker.mjs');
+  const db = database();
+  const catalog = database();
+  catalog.sqlite.exec(fs.readFileSync('migrations/scryfall-catalog.sql', 'utf8'));
+  const insert = catalog.sqlite.prepare('INSERT INTO scryfall_cards VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+  for (const [id, name] of [['one', 'Catalog Commander One'], ['two', 'Catalog Commander Two']]) {
+    const card = { object: 'card', id, name, lang: 'en', released_at: '2025-01-01' };
+    insert.run(id, null, null, name, 'en', 'set', id, JSON.stringify(card));
+  }
+  const env = {
+    SESSION_SECRET: 'test-secret-with-more-than-thirty-two-bytes',
+    AUTH_PLAYERS_BASE64: Buffer.from(JSON.stringify([{ username: 'alex', displayName: 'Alex' }])).toString('base64url'),
+    AUDIT_DB: db, GAMES_DB: db, SCRYFALL_DB: catalog, ASSETS: { fetch: async () => new Response('asset') },
+    LOGIN_RATE_LIMITER: { limit: async () => ({ success: true }) },
+  };
+  const call = (path, init) => worker.fetch(new Request(`https://example.test${path}`, init), env);
+  const login = await call('/api/auth/login', {
+    method: 'POST', headers: { Origin: 'https://example.test', 'Content-Type': 'application/json', 'CF-Connecting-IP': '192.0.2.1' },
+    body: JSON.stringify({ username: 'alex', password: 'commander-alex' }),
+  });
+  const cookie = await finishLogin(call, login);
+  const headers = { Cookie: cookie, Origin: 'https://example.test', 'Content-Type': 'application/json' };
+  const rows = [
+    { player: 'Alex', commander: 'catalog commander one', place: 1, kills: 1, killed: ['Blair'] },
+    { player: 'Blair', commander: 'Catalog Commander Two', place: 2, kills: 0, turnKilled: 3 },
+  ];
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (target) => {
+    const url = new URL(target);
+    requests.push(url.searchParams.toString());
+    if (url.searchParams.has('exact')) return new Response('', { status: 404 });
+    return Response.json({ object: 'card', name: 'Suggested Commander' });
+  };
+  try {
+    const live = await call('/api/live-game/validate', { method: 'POST', headers, body: JSON.stringify({ rows }) });
+    assert.equal(live.status, 200);
+    assert.equal((await live.json()).rows[0].commander, 'Catalog Commander One');
+    const saved = await call('/api/games', { method: 'POST', headers, body: JSON.stringify({ date: '2026-01-02', rows }) });
+    assert.equal(saved.status, 201);
+    assert.equal(requests.length, 0);
+    const missing = await call('/api/live-game/validate', {
+      method: 'POST', headers, body: JSON.stringify({ rows: [rows[0], { ...rows[1], commander: 'Missing' }] }),
+    });
+    assert.equal(missing.status, 400);
+    assert.match((await missing.json()).error, /Did you mean "Suggested Commander"/);
+    assert.deepEqual(requests, ['exact=Missing', 'fuzzy=Missing']);
+  } finally {
+    globalThis.fetch = originalFetch;
+    db.sqlite.close();
+    catalog.sqlite.close();
+  }
+});
+
 test('finishing a live game saves history once and rejects stale revisions', async () => {
   const { writeLiveGame, readLiveGame, finishLiveGame } = await import('./live-game-service.mjs');
   const { getGame } = await import('./game-entry-service.mjs');

@@ -21,6 +21,8 @@ function legacyVerifier(password, message) {
 const adminPassword = 'private-test-password-only';
 const sqlite = new DatabaseSync(':memory:');
 sqlite.exec(fs.readFileSync('migrations/games.sql', 'utf8'));
+const catalogSqlite = new DatabaseSync(':memory:');
+catalogSqlite.exec(fs.readFileSync('migrations/scryfall-catalog.sql', 'utf8'));
 const authDb = {
   prepare(sql) {
     return {
@@ -61,6 +63,15 @@ const env = {
   AUDIT_DB: {
     prepare: () => ({ bind: () => ({}) }),
     batch: async () => [],
+  },
+};
+const catalogDb = {
+  prepare(sql) {
+    return {
+      bind(...args) {
+        return { all: async () => ({ success: true, results: catalogSqlite.prepare(sql).all(...args) }) };
+      },
+    };
   },
 };
 
@@ -369,6 +380,31 @@ test('database usage is admin-only and uses the configured per-database limit', 
   }
 });
 
+test('catalog status is admin-only and reports import and refresh status', async () => {
+  sqlite.exec('DELETE FROM auth_credentials');
+  const ordinaryCookie = await completePlayerLogin();
+  const adminLogin = await call('/api/auth/login', post({ username: 'baily', password: adminPassword }));
+  const adminCookie = adminLogin.headers.get('Set-Cookie').split(';')[0];
+  const options = { headers: { Cookie: adminCookie } };
+  const route = '/api/admin/catalog-status';
+  assert.equal((await call(route)).status, 403);
+  assert.equal((await call(route, { headers: { Cookie: ordinaryCookie } })).status, 403);
+  assert.deepEqual(await (await call(route, options)).json(), { configured: false });
+  let state = null;
+  const config = { ...env, SCRYFALL_DB: { prepare: (sql) => ({ bind: () => ({
+    all: async () => ({ success: true, results: sql.includes('sqlite_master') ? [] : state ? [state] : [], meta: { size_after: 12345 } }),
+  }) }) } };
+  assert.deepEqual(await (await call(route, options, config)).json(), { configured: true, imported: false, sizeBytes: 12345 });
+  state = { completed_at: '2026-01-01T00:00:00Z', cards_refreshed_at: '2026-01-02T00:00:00Z',
+    prices_refreshed_at: '2026-01-03T00:00:00Z', auxiliary_refreshed_at: null };
+  assert.deepEqual(await (await call(route, options, config)).json(), {
+    configured: true, imported: true, sizeBytes: 12345,
+    refreshed: { cards: state.cards_refreshed_at, prices: state.prices_refreshed_at, auxiliary: state.completed_at },
+    listsRefreshedAt: null,
+  });
+  assert.equal((await call(route, { ...options, method: 'POST' }, config)).status, 405);
+});
+
 test('deck owner roster and transfers require an authenticated administrator', async () => {
   sqlite.exec('DELETE FROM auth_credentials');
   const ordinaryCookie = await completePlayerLogin();
@@ -485,6 +521,162 @@ test('administrator can change their private password and restore it through the
   assert.equal((await call('/api/auth/login', post({ username: 'baily', password: 'new-admin-private-password' }))).status, 200);
   const replacement = { ...env, ADMIN_PASSWORD_VERIFIER: verifier('another-private-password') };
   assert.equal((await call('/api/auth/login', post({ username: 'baily', password: 'another-private-password' }), replacement)).status, 200);
+});
+
+test('card lookup endpoints serve catalog hits without contacting Scryfall', async () => {
+  sqlite.exec('DELETE FROM auth_credentials');
+  catalogSqlite.exec('DELETE FROM scryfall_rulings; DELETE FROM scryfall_prices; DELETE FROM scryfall_cards; DELETE FROM scryfall_taggings; DELETE FROM scryfall_tags; DELETE FROM scryfall_lists; DELETE FROM scryfall_import;');
+  const oracleId = '123e4567-e89b-12d3-a456-426614174000';
+  const card = {
+    object: 'card', id: 'catalog-card', oracle_id: oracleId, illustration_id: 'catalog-art',
+    name: 'Catalog Example', lang: 'en', released_at: '2025-01-01', color_identity: ['W'],
+    type_line: 'Legendary Creature', legalities: { commander: 'legal' }, game_changer: false,
+    games: ['paper'], edhrec_rank: 1,
+  };
+  catalogSqlite.prepare('INSERT INTO scryfall_cards VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(card.id, oracleId, card.illustration_id, card.name, card.lang, 'set', '1', JSON.stringify(card));
+  const token = { object: 'card', id: 'catalog-token', name: 'Catalog Token', lang: 'en',
+    type_line: 'Token Creature', color_identity: [], released_at: '2025-01-01' };
+  catalogSqlite.prepare('INSERT INTO scryfall_cards VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(token.id, null, null, token.name, token.lang, 'set', '2', JSON.stringify(token));
+  const banned = { name: 'Banned // Back', card_faces: [{ name: 'Banned' }, { name: 'Back' }],
+    legalities: { commander: 'banned' } };
+  catalogSqlite.prepare('INSERT INTO scryfall_cards VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run('banned', null, null, banned.name, 'en', 'set', '3', JSON.stringify(banned));
+  catalogSqlite.prepare('INSERT INTO scryfall_rulings VALUES (?, ?)').run(oracleId, JSON.stringify({
+    object: 'ruling', oracle_id: oracleId, published_at: '2025-01-02', comment: 'Catalog ruling.',
+  }));
+  catalogSqlite.prepare(`INSERT INTO scryfall_import (id, completed_at, counts, prices_refreshed_at)
+    VALUES (1, ?, '{}', ?)`).run('2026-01-01', '2026-01-01');
+  catalogSqlite.prepare('INSERT INTO scryfall_tags VALUES (?, ?, ?, ?)')
+    .run('flicker-tag', 'oracle', 'flicker', JSON.stringify({ child_ids: [] }));
+  catalogSqlite.prepare('INSERT INTO scryfall_taggings VALUES (?, ?, ?)').run('flicker-tag', oracleId, '{}');
+  catalogSqlite.prepare('INSERT INTO scryfall_prices VALUES (?, ?)').run(card.id, JSON.stringify({ usd: '2.50' }));
+  const list = catalogSqlite.prepare('INSERT INTO scryfall_lists VALUES (?, ?, ?)');
+  const refreshed = new Date().toISOString();
+  list.run('keyword-abilities', JSON.stringify(['Flying']), refreshed);
+  list.run('keyword-actions', JSON.stringify(['Scry']), refreshed);
+  list.run('ability-words', JSON.stringify(['Landfall']), refreshed);
+  list.run('sets', JSON.stringify([{ code: 'abc', name: 'Example Set', set_type: 'expansion',
+    digital: false, released_at: '2025-01-01' }]), refreshed);
+  const cookie = await completePlayerLogin();
+  const config = { ...env, SCRYFALL_DB: catalogDb };
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    throw new Error('Scryfall should not be called for a catalog hit');
+  };
+  try {
+    const headers = { Cookie: cookie };
+    const keywords = await call('/api/keywords', { headers }, config);
+    assert.deepEqual(await keywords.json(), { keywordAbilities: ['Flying'], keywordActions: ['Scry'], abilityWords: ['Landfall'] });
+    const sets = await call('/api/drafts/sets', { headers }, config);
+    assert.deepEqual((await sets.json()).sets, [{ code: 'abc', name: 'Example Set', releasedAt: '2025-01-01' }]);
+    const rulings = await call('/api/cards/rulings?name=Catalog%20Example', { headers }, config);
+    assert.deepEqual((await rulings.json()).rulings, [
+      { publishedAt: '2025-01-02', comment: 'Catalog ruling.' },
+    ]);
+    const lookup = await call('/api/deck-cards?mode=card&name=Catalog%20Example', { headers }, config);
+    assert.equal((await lookup.json()).card.id, 'catalog-card');
+    const tokenLookup = await call('/api/deck-cards?mode=token-card&name=Catalog%20Token', { headers }, config);
+    assert.equal((await tokenLookup.json()).card.id, 'catalog-token');
+    const banList = await call('/api/deck-cards?mode=banned', { headers }, config);
+    assert.deepEqual((await banList.json()).names, ['Banned // Back', 'Banned', 'Back']);
+    const flicker = await call('/api/deck-cards?mode=recommendations&category=custom&identity=w&page=1&ability=blink', { headers }, config);
+    assert.equal((await flicker.json()).cards[0].priceUsd, '2.50');
+    const collection = await call('/api/deck-cards', {
+      method: 'POST',
+      headers: { ...post({}).headers, Cookie: cookie },
+      body: JSON.stringify({ names: ['Catalog Example'] }),
+    }, config);
+    assert.equal((await collection.json()).cards[0].id, 'catalog-card');
+    const arts = await call(`/api/deck-cards?mode=art&oracleId=${oracleId}`, { headers }, config);
+    assert.equal((await arts.json()).prints[0].id, 'catalog-card');
+    assert.equal(fetchCalls, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('autocomplete preserves upstream substring results and missing tokens fall back to Scryfall', async () => {
+  sqlite.exec('DELETE FROM auth_credentials');
+  const cookie = await completePlayerLogin();
+  const config = { ...env, SCRYFALL_DB: catalogDb };
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (target) => {
+    const url = new URL(target);
+    requests.push(url);
+    if (url.pathname === '/cards/autocomplete') return Response.json({ data: ['Catalog Example', 'Other Catalog Card'] });
+    return Response.json({ data: [{ object: 'card', id: 'remote-token', name: 'Remote Token',
+      type_line: 'Token Creature', color_identity: [] }] });
+  };
+  try {
+    const headers = { Cookie: cookie };
+    const autocomplete = await call('/api/cards/autocomplete?q=Catalog', { headers }, config);
+    assert.deepEqual((await autocomplete.json()).names, ['Catalog Example', 'Other Catalog Card']);
+    const token = await call('/api/deck-cards?mode=token-card&name=Remote%20Token', { headers }, config);
+    assert.equal((await token.json()).card.id, 'remote-token');
+    assert.deepEqual(requests.map((url) => url.pathname), ['/cards/autocomplete', '/cards/search']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('Scryfall cooldown blocks fallback requests without blocking catalog hits', async () => {
+  sqlite.exec('DELETE FROM auth_credentials');
+  const card = { object: 'card', id: 'cooldown-card', name: 'Cooldown Example', color_identity: [],
+    oracle_id: 'cooldown-oracle', lang: 'en', games: ['paper'], edhrec_rank: 1,
+    legalities: { commander: 'legal' }, released_at: '2025-01-01' };
+  catalogSqlite.prepare('INSERT OR REPLACE INTO scryfall_cards VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(card.id, card.oracle_id, null, card.name, 'en', 'set', '1', JSON.stringify(card));
+  catalogSqlite.prepare(`INSERT OR IGNORE INTO scryfall_import (id, completed_at, counts, prices_refreshed_at)
+    VALUES (1, ?, '{}', ?)`).run('2026-01-01', '2026-01-01');
+  catalogSqlite.prepare('INSERT OR REPLACE INTO scryfall_tags VALUES (?, ?, ?, ?)')
+    .run('cooldown-tag', 'oracle', 'flicker', JSON.stringify({ child_ids: [] }));
+  catalogSqlite.prepare('INSERT INTO scryfall_taggings VALUES (?, ?, ?)').run('cooldown-tag', card.oracle_id, '{}');
+  catalogSqlite.prepare('INSERT OR REPLACE INTO scryfall_prices VALUES (?, ?)').run(card.id, 'null');
+  const cookie = await completePlayerLogin();
+  const config = { ...env, SCRYFALL_DB: catalogDb };
+  const originalFetch = globalThis.fetch;
+  const originalCaches = globalThis.caches;
+  const entries = new Map();
+  let requests = 0;
+  globalThis.caches = { default: {
+    match: async (key) => entries.get(key)?.clone(),
+    put: async (key, response) => { entries.set(key, response.clone()); },
+  } };
+  globalThis.fetch = async () => {
+    requests += 1;
+    return new Response('', { status: 429 });
+  };
+  try {
+    const headers = { Cookie: cookie };
+    const missing = await call('/api/deck-cards?mode=card&name=Absent', { headers }, config);
+    assert.equal(missing.status, 429);
+    const local = await call('/api/deck-cards?mode=card&name=Cooldown%20Example', { headers }, config);
+    assert.equal(local.status, 200);
+    assert.equal((await local.json()).card.id, card.id);
+    const collection = await call('/api/deck-cards', {
+      method: 'POST',
+      headers: { ...post({}).headers, Cookie: cookie },
+      body: JSON.stringify({ names: [card.name] }),
+    }, config);
+    assert.equal(collection.status, 200);
+    const localSearch = await call('/api/deck-cards?mode=recommendations&category=custom&identity=c&page=1&ability=blink', { headers }, config);
+    assert.equal(localSearch.status, 200);
+    assert.equal((await localSearch.json()).cards[0].id, card.id);
+    const unsupportedSearch = await call('/api/deck-cards?mode=recommendations&category=custom&identity=c&page=1&ability=blink&cardType=creature', { headers }, config);
+    assert.equal(unsupportedSearch.status, 429);
+    const fallback = await call('/api/cards/autocomplete?q=Absent', { headers }, config);
+    assert.equal(fallback.status, 429);
+    assert.equal(requests, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalCaches === undefined) delete globalThis.caches;
+    else globalThis.caches = originalCaches;
+  }
 });
 
 test('local card images use the existing Cloudflare proxy, while deployed Workers fetch Scryfall directly', async () => {

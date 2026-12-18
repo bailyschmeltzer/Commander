@@ -25,6 +25,42 @@
   const databaseMessage = document.getElementById('database-usage-message');
   const databaseProgress = document.getElementById('database-usage-progress');
   let databaseRequest = 0;
+  const catalogSection = document.getElementById('catalog-status-section');
+  const catalogMessage = document.getElementById('catalog-status-message');
+  let catalogRequest = 0;
+
+  async function loadCatalogStatus() {
+    const requestId = ++catalogRequest;
+    catalogSection.hidden = !activeAdmin;
+    if (!activeAdmin) return;
+    catalogMessage.textContent = 'Checking catalog status...';
+    try {
+      const response = await fetch('/api/admin/catalog-status', { credentials: 'same-origin', cache: 'no-store' });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || `Unable to load catalog status (HTTP ${response.status}).`);
+      if (requestId !== catalogRequest) return;
+      if (!body.configured) {
+        catalogMessage.textContent = 'Catalog is not configured; card searches use Scryfall.';
+      } else if (!body.imported) {
+        catalogMessage.textContent = 'Catalog is configured but has not been imported.';
+      } else {
+        const refreshed = ['cards', 'prices', 'auxiliary'].map((key) => Date.parse(body.refreshed?.[key]));
+        if (!Number.isSafeInteger(body.sizeBytes) || body.sizeBytes < 0 || refreshed.some((time) => !Number.isFinite(time))) {
+          throw new Error('Catalog status response is invalid.');
+        }
+        const priceWarning = Date.now() - refreshed[1] > 8 * 24 * 60 * 60 * 1000 ? 'Warning: price refresh is over 8 days old. ' : '';
+        const listsTime = body.listsRefreshedAt === null ? null : Date.parse(body.listsRefreshedAt);
+        if (listsTime !== null && !Number.isFinite(listsTime)) throw new Error('Catalog list status is invalid.');
+        const listsWarning = listsTime === null ? 'Warning: set and keyword lists are missing; Scryfall fallback is in use. '
+          : listsTime > Date.now() || Date.now() - listsTime >= 24 * 60 * 60 * 1000
+            ? 'Warning: set and keyword lists are stale; Scryfall fallback is in use. ' : '';
+        const listsDisplay = listsTime === null ? 'not available' : new Date(listsTime).toLocaleString();
+        catalogMessage.textContent = `${priceWarning}${listsWarning}${(body.sizeBytes / 1000000).toFixed(2)} MB. Last refresh: cards ${new Date(refreshed[0]).toLocaleString()}; prices ${new Date(refreshed[1]).toLocaleString()}; tags and rulings ${new Date(refreshed[2]).toLocaleString()}; set and keyword lists ${listsDisplay}.`;
+      }
+    } catch (error) {
+      if (requestId === catalogRequest) catalogMessage.textContent = error.message || 'Unable to load catalog status.';
+    }
+  }
 
   async function loadDatabaseUsage() {
     const requestId = ++databaseRequest;
@@ -438,6 +474,7 @@
   document.getElementById('password-requests-refresh').addEventListener('click', loadRequests);
   document.getElementById('backup-status-refresh')?.addEventListener('click', loadBackupStatus);
   document.getElementById('database-usage-refresh').addEventListener('click', loadDatabaseUsage);
+  document.getElementById('catalog-status-refresh').addEventListener('click', loadCatalogStatus);
   window.addEventListener('commander:auth', (event) => {
     const user = event.detail?.user || null;
     activeAdmin = user?.isAdmin ? user : null;
@@ -446,6 +483,7 @@
     loadRequests();
     loadBackupStatus();
     loadDatabaseUsage();
+    loadCatalogStatus();
   });
   window.setInterval(() => {
     if (activeAdmin && document.visibilityState === 'visible') loadRequests();

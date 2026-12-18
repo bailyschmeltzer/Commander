@@ -172,12 +172,16 @@ export async function fetchKeywordCatalog(fetchImpl = fetch, now = Date.now()) {
   if (keywordCache && now - keywordCache.storedAt < KEYWORD_TTL_MS) return keywordCache.value;
   const load = async (catalog) => {
     const body = await scryfallJson(fetchImpl, `${SCRYFALL}/catalog/${catalog}`);
-    return [...new Set((Array.isArray(body?.data) ? body.data : []).map(text).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    return normalizeKeywordCatalog(body?.data);
   };
   const [keywordAbilities, keywordActions, abilityWords] = await Promise.all(KEYWORD_CATALOGS.map(load));
   const value = { keywordAbilities, keywordActions, abilityWords };
   keywordCache = { storedAt: now, value };
   return value;
+}
+
+export function normalizeKeywordCatalog(data) {
+  return [...new Set((Array.isArray(data) ? data : []).map(text).filter(Boolean))].sort((a, b) => a.localeCompare(b));
 }
 
 export function extractKeywordReminders(oracleText, keywordName) {

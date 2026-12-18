@@ -2,12 +2,18 @@ name: Test Scryfall catalog import
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '23 7 * * 1'
   push:
     branches:
       - 'test/scryfall-catalog-snapshot-*'
 
 permissions:
   contents: read
+
+concurrency:
+  group: scryfall-catalog-snapshot-test
+  cancel-in-progress: false
 
 jobs:
   local-import:
@@ -57,3 +63,7 @@ jobs:
             db.close();
           }
           NODE
+      - name: Compare flicker searches with Scryfall
+        run: node scripts/check-scryfall-search-parity.cjs --database "$RUNNER_TEMP/scryfall-catalog.sqlite"
+      - name: Refresh supplemental catalogs
+        run: node scripts/refresh-scryfall-lists.cjs --database "$RUNNER_TEMP/scryfall-catalog.sqlite"

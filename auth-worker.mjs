@@ -5,7 +5,8 @@ import { listPlayerStats } from './stats-service.mjs';
 import { listDecks } from './decks-service.mjs';
 import { deleteDeck, listDeckHistory, listDeletedDecks, readDeck, readDeckHistory, restoreDeckHistory, restoreDeletedDeck, saveDeck, transferDeck } from './deck-storage-service.mjs';
 import { fetchCommanderBanList, fetchDeckArts, fetchDeckCard, fetchDeckCollection, searchDeckRecommendations, searchDeckTokens } from './deck-cards-service.mjs';
-import { ScryfallError, autocompleteCardNames, fetchCardRulings, fetchCommanderSelection, fetchKeywordCatalog, fetchKeywordReminder } from './commanders-service.mjs';
+import { ScryfallError, autocompleteCardNames, fetchCardRulings, fetchCommanderSelection, fetchKeywordCatalog, fetchKeywordReminder, lookupCardName } from './commanders-service.mjs';
+import { catalogCardName, catalogCardRulings, catalogCommanderBanList, catalogDeckArts, catalogDeckCard, catalogDeckCollection, catalogDraftSets, catalogFlickerRecommendations, catalogKeywordCatalog, catalogListStatus, catalogTokenCard } from './scryfall-catalog-service.mjs';
 import { listCommanderStats, listHeadToHead, listRankings, setCommanderPower } from './rankings-service.mjs';
 import { createCustomRecord, listRecords, saveRecord } from './records-service.mjs';
 import { deleteDraftResult, fetchDraftSets, listDraftResults, saveDraftResult } from './drafts-service.mjs';
@@ -30,7 +31,7 @@ function json(body, status = 200, headers = {}) {
 
 async function cachedCardResponse(request, load) {
   const cache = globalThis.caches?.default;
-  if (!cache) return load();
+  if (!cache) return load((fetchData) => fetchData());
   const key = new URL(request.url);
   key.pathname = `/__card_cache${key.pathname}`;
   let cached;
@@ -46,28 +47,30 @@ async function cachedCardResponse(request, load) {
     headers.set('Cache-Control', 'no-store');
     return new Response(cached.body, { status: cached.status, headers });
   }
-  const cooldownKey = new URL('/__card_cache/scryfall-cooldown', request.url).toString();
-  try {
-    if (await cache.match(cooldownKey)) {
-      throw new ScryfallError('Scryfall is rate-limiting requests. Wait 30 seconds before trying again.', 429);
-    }
-  } catch (error) {
-    if (error instanceof ScryfallError) throw error;
-    console.error('Card cache cooldown read failed:', error);
-  }
-  let response;
-  try {
-    response = await load();
-  } catch (error) {
-    if (error instanceof ScryfallError && error.upstreamStatus === 429) {
-      try {
-        await cache.put(cooldownKey, new Response('rate-limited', { headers: { 'Cache-Control': 'public, max-age=30' } }));
-      } catch (cacheError) {
-        console.error('Card cache cooldown write failed:', cacheError);
+  const upstream = async (fetchData) => {
+    const cooldownKey = new URL('/__card_cache/scryfall-cooldown', request.url).toString();
+    try {
+      if (await cache.match(cooldownKey)) {
+        throw new ScryfallError('Scryfall is rate-limiting requests. Wait 30 seconds before trying again.', 429);
       }
+    } catch (error) {
+      if (error instanceof ScryfallError) throw error;
+      console.error('Card cache cooldown read failed:', error);
     }
-    throw error;
-  }
+    try {
+      return await fetchData();
+    } catch (error) {
+      if (error instanceof ScryfallError && error.upstreamStatus === 429) {
+        try {
+          await cache.put(cooldownKey, new Response('rate-limited', { headers: { 'Cache-Control': 'public, max-age=30' } }));
+        } catch (cacheError) {
+          console.error('Card cache cooldown write failed:', cacheError);
+        }
+      }
+      throw error;
+    }
+  };
+  const response = await load(upstream);
   if (request.method === 'GET' && response.status === 200) {
     const headers = new Headers(response.headers);
     headers.set('Cache-Control', 'public, max-age=86400');
@@ -363,8 +366,9 @@ async function handleRequest(request, env, context) {
     const isDeckCards = url.pathname === '/api/deck-cards';
     const isBackupStatus = url.pathname === '/api/admin/backup-status' || url.pathname === '/api/backup-status/report';
     const isDatabaseUsage = url.pathname === '/api/admin/database-usage';
+    const isCatalogStatus = url.pathname === '/api/admin/catalog-status';
     const isRecovery = url.pathname === '/api/recovery';
-    if (!isAdminPage && !isAuthPath && !isAuditWrite && !isAuditRead && !isGameRead && !isGameWrite && !isPowerWrite && !isCardLookup && !isRecords && !isDrafts && !isLiveGame && !isDeckDetail && !isDeckHistory && !isDeckOwners && !isDeckCards && !isBackupStatus && !isDatabaseUsage && !isRecovery) return env.ASSETS.fetch(request);
+    if (!isAdminPage && !isAuthPath && !isAuditWrite && !isAuditRead && !isGameRead && !isGameWrite && !isPowerWrite && !isCardLookup && !isRecords && !isDrafts && !isLiveGame && !isDeckDetail && !isDeckHistory && !isDeckOwners && !isDeckCards && !isBackupStatus && !isDatabaseUsage && !isCatalogStatus && !isRecovery) return env.ASSETS.fetch(request);
     try {
       if (url.pathname === '/api/backup-status/report') {
         if (request.method !== 'POST') return json({ error: 'Method not allowed.' }, 405, { Allow: 'POST' });
@@ -449,6 +453,31 @@ async function handleRequest(request, env, context) {
         }
         return json({ sizeBytes, limitBytes });
       }
+      if (isCatalogStatus) {
+        if (request.method !== 'GET') return json({ error: 'Method not allowed.' }, 405, { Allow: 'GET' });
+        const player = await readSession(request, players, env);
+        if (!player?.isAdmin) return json({ error: 'Administrator login required.' }, 403);
+        if (!env.SCRYFALL_DB) return json({ configured: false });
+        const result = await env.SCRYFALL_DB.prepare(`SELECT completed_at, cards_refreshed_at,
+          prices_refreshed_at, auxiliary_refreshed_at FROM scryfall_import WHERE id = ?`).bind(1).all();
+        const sizeBytes = result?.meta?.size_after;
+        if (!result?.success || !Array.isArray(result.results) || result.results.length > 1 ||
+            !Number.isSafeInteger(sizeBytes) || sizeBytes < 0) {
+          throw new Error('D1 did not return valid catalog status');
+        }
+        const state = result.results[0];
+        if (!state) return json({ configured: true, imported: false, sizeBytes });
+        const refreshed = {
+          cards: state.cards_refreshed_at || state.completed_at,
+          prices: state.prices_refreshed_at,
+          auxiliary: state.auxiliary_refreshed_at || state.completed_at,
+        };
+        if (Object.values(refreshed).some((time) => typeof time !== 'string' || !Number.isFinite(Date.parse(time)))) {
+          throw new Error('Catalog refresh timestamps are invalid');
+        }
+        const listsRefreshedAt = await catalogListStatus(env.SCRYFALL_DB);
+        return json({ configured: true, imported: true, sizeBytes, refreshed, listsRefreshedAt });
+      }
       if (isDeckCards) {
         const player = await readSession(request, players, env);
         if (!player) return json({ error: 'Login required.' }, 401);
@@ -457,20 +486,41 @@ async function handleRequest(request, env, context) {
             if (request.headers.get('Origin') !== url.origin) return json({ error: 'Invalid request origin.' }, 403);
             if (!(request.headers.get('Content-Type') || '').toLowerCase().startsWith('application/json')) return json({ error: 'Expected JSON.' }, 415);
             const body = await readJsonBody(request, 131072);
-            return await cachedCardResponse(request, async () => {
-              const result = await fetchDeckCollection(body?.names);
+            return await cachedCardResponse(request, async (upstream) => {
+              const catalog = env.SCRYFALL_DB ? await catalogDeckCollection(env.SCRYFALL_DB, body?.names) : null;
+              let result;
+              if (!catalog || catalog.missing.length) {
+                const remote = await upstream(() => fetchDeckCollection(catalog ? catalog.missing : body?.names));
+                result = remote.error ? remote : { cards: [...(catalog?.cards || []), ...remote.cards] };
+              } else {
+                result = { cards: catalog.cards };
+              }
               return result.error ? json(result, 400) : json(result);
             });
           }
           if (request.method !== 'GET') return json({ error: 'Method not allowed.' }, 405, { Allow: 'GET, POST' });
-          return await cachedCardResponse(request, async () => {
+          return await cachedCardResponse(request, async (upstream) => {
             const mode = url.searchParams.get('mode');
             let result;
-            if (mode === 'banned') result = await fetchCommanderBanList();
-            else if (mode === 'card') result = await fetchDeckCard(url.searchParams.get('name'));
-            else if (mode === 'token-card') result = await fetchDeckCard(url.searchParams.get('name'), { token: true });
-            else if (mode === 'tokens') result = await searchDeckTokens(url.searchParams.get('q'));
-            else if (mode === 'art') result = await fetchDeckArts(url.searchParams.get('name'), url.searchParams.get('oracleId'));
+            if (mode === 'banned') {
+              result = env.SCRYFALL_DB ? await catalogCommanderBanList(env.SCRYFALL_DB) : null;
+              if (!result) result = await upstream(() => fetchCommanderBanList());
+            }
+            else if (mode === 'card') {
+              result = env.SCRYFALL_DB ? await catalogDeckCard(env.SCRYFALL_DB, url.searchParams.get('name')) : null;
+              if (!result) result = await upstream(() => fetchDeckCard(url.searchParams.get('name')));
+            }
+            else if (mode === 'token-card') {
+              const name = url.searchParams.get('name');
+              result = env.SCRYFALL_DB ? await catalogTokenCard(env.SCRYFALL_DB, name) : null;
+              if (!result) result = await upstream(() => fetchDeckCard(name, { token: true }));
+            }
+            else if (mode === 'tokens') result = await upstream(() => searchDeckTokens(url.searchParams.get('q')));
+            else if (mode === 'art') {
+              result = env.SCRYFALL_DB ? await catalogDeckArts(env.SCRYFALL_DB,
+                url.searchParams.get('name'), url.searchParams.get('oracleId')) : null;
+              if (!result?.prints?.length) result = await upstream(() => fetchDeckArts(url.searchParams.get('name'), url.searchParams.get('oracleId')));
+            }
             else if (mode === 'recommendations') result = await searchDeckRecommendations(url.searchParams.get('category'), url.searchParams.get('identity'), url.searchParams.get('page'), {
               maxPrice: url.searchParams.get('maxPrice'),
               cardType: url.searchParams.get('cardType'),
@@ -482,7 +532,8 @@ async function handleRequest(request, env, context) {
               subtype: url.searchParams.get('subtype'),
               ability: url.searchParams.get('ability'),
               commanderThemes: url.searchParams.get('commanderThemes'),
-            });
+            }, fetch, { upstream, catalogSearch: env.SCRYFALL_DB
+              ? (options) => catalogFlickerRecommendations(env.SCRYFALL_DB, options) : null });
             else return json({ error: 'Invalid card lookup.' }, 400);
             return result.error ? json(result, 400) : json(result);
           });
@@ -560,7 +611,7 @@ async function handleRequest(request, env, context) {
         if (!(request.headers.get('Content-Type') || '').toLowerCase().startsWith('application/json')) return json({ error: 'Expected JSON.' }, 415);
         const body = await readJsonBody(request, 262144);
         const result = url.pathname === '/api/live-game/validate'
-          ? await validateLiveCommanders(env.GAMES_DB, body?.rows)
+          ? await validateLiveCommanders(env.GAMES_DB, body?.rows, undefined, env.SCRYFALL_DB)
           : url.pathname === '/api/live-game/finish'
             ? await finishLiveGame(env.GAMES_DB, player.username, body)
             : await writeLiveGame(env.GAMES_DB, player.username, body);
@@ -575,7 +626,8 @@ async function handleRequest(request, env, context) {
         if (url.pathname === '/api/drafts/sets') {
           if (request.method !== 'GET') return json({ error: 'Method not allowed.' }, 405, { Allow: 'GET' });
           try {
-            return json({ sets: await fetchDraftSets() }, 200, { 'Cache-Control': 'private, max-age=3600' });
+            const sets = env.SCRYFALL_DB ? await catalogDraftSets(env.SCRYFALL_DB) : null;
+            return json({ sets: sets || await fetchDraftSets() }, 200, { 'Cache-Control': 'private, max-age=3600' });
           } catch (error) {
             if (!(error instanceof ScryfallError)) throw error;
             return json({ error: error.message }, 502);
@@ -623,12 +675,22 @@ async function handleRequest(request, env, context) {
           } });
         }
         try {
-          if (url.pathname === '/api/keywords') return json(await fetchKeywordCatalog(), 200, { 'Cache-Control': 'private, max-age=3600' });
+          if (url.pathname === '/api/keywords') {
+            const catalog = env.SCRYFALL_DB ? await catalogKeywordCatalog(env.SCRYFALL_DB) : null;
+            return json(catalog || await fetchKeywordCatalog(), 200, { 'Cache-Control': 'private, max-age=3600' });
+          }
           if (url.pathname === '/api/keywords/reminder') return json(await fetchKeywordReminder(url.searchParams.get('name')), 200, { 'Cache-Control': 'private, max-age=86400' });
           if (url.pathname === '/api/cards/autocomplete') {
-            return await cachedCardResponse(request, async () => json(await autocompleteCardNames(url.searchParams.get('q')), 200, { 'Cache-Control': 'private, max-age=3600' }));
+            return await cachedCardResponse(request, async (upstream) => {
+              const result = await upstream(() => autocompleteCardNames(url.searchParams.get('q')));
+              return json(result, 200, { 'Cache-Control': 'private, max-age=3600' });
+            });
           }
-          if (url.pathname === '/api/cards/rulings') return json(await fetchCardRulings(url.searchParams.get('name')), 200, { 'Cache-Control': 'private, max-age=3600' });
+          if (url.pathname === '/api/cards/rulings') {
+            const name = url.searchParams.get('name');
+            const result = env.SCRYFALL_DB ? await catalogCardRulings(env.SCRYFALL_DB, name) : null;
+            return json(result || await fetchCardRulings(name), 200, { 'Cache-Control': 'private, max-age=3600' });
+          }
           const selection = await fetchCommanderSelection({
             mode: url.searchParams.get('mode'),
             identity: url.searchParams.get('identity'),
@@ -710,7 +772,12 @@ async function handleRequest(request, env, context) {
         if (request.method === 'PUT' && (typeof body.id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(body.id))) {
           return json({ error: 'Invalid game ID.' }, 400);
         }
-        const result = await saveGame(env.GAMES_DB, body, { existingId: request.method === 'PUT' ? String(body.id || '') : '' });
+        const result = await saveGame(env.GAMES_DB, body, {
+          existingId: request.method === 'PUT' ? String(body.id || '') : '',
+          lookupCard: env.SCRYFALL_DB
+            ? async (name) => (await catalogCardName(env.SCRYFALL_DB, name)) || lookupCardName(name)
+            : lookupCardName,
+        });
         if (result.error) return json({ error: result.error }, result.status || 400);
         const updated = request.method === 'PUT';
         await recordServerSuccess(env.AUDIT_DB, player, updated ? 'game-update' : 'game-save', String(result.id || ''), 'history',
@@ -882,6 +949,10 @@ async function handleRequest(request, env, context) {
         'Set-Cookie': cookieValue(request, session, SESSION_SECONDS),
       });
     } catch (error) {
+      if (isCatalogStatus) {
+        console.error('Catalog status error:', error);
+        return json({ error: 'Catalog status is unavailable.' }, 503);
+      }
       if (isLiveGame) {
         console.error('Live game service error:', error);
         return json({ error: 'Live game storage is unavailable.' }, 503);

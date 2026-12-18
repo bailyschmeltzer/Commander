@@ -1,0 +1,132 @@
+name: Prepare isolated Scryfall catalog candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Bootstrap the first candidate or refresh from the active R2 mirror
+        type: choice
+        required: true
+        options:
+          - refresh
+          - bootstrap
+  schedule:
+    - cron: '43 8 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scryfall-r2-candidate
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && vars.SCRYFALL_R2_REFRESH_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      MODE: ${{ inputs.mode || 'refresh' }}
+      R2_BUCKET: ${{ vars.SCRYFALL_R2_BUCKET }}
+      R2_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.SCRYFALL_R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.SCRYFALL_R2_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: auto
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+      AWS_EC2_METADATA_DISABLED: 'true'
+      AWS_PAGER: ''
+      AWS_CLI_AUTO_PROMPT: 'off'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Validate configuration and inspect bucket
+        run: |
+          set -euo pipefail
+          [[ "$MODE" == refresh || "$MODE" == bootstrap ]]
+          [[ "$R2_BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]]
+          [[ "$R2_ACCOUNT" =~ ^[a-fA-F0-9]{32}$ ]]
+          test -n "$AWS_ACCESS_KEY_ID"
+          test -n "$AWS_SECRET_ACCESS_KEY"
+          command -v aws
+          available=$(df -PB1 "$RUNNER_TEMP" | awk 'NR == 2 {print $4}')
+          test "$available" -ge 13000000000 || { echo "At least 13 GB of free runner storage is required." >&2; exit 1; }
+          aws --endpoint-url "https://${R2_ACCOUNT}.r2.cloudflarestorage.com" s3api list-objects-v2 \
+            --bucket "$R2_BUCKET" --output json > "$RUNNER_TEMP/scryfall-r2-objects.json"
+          node - "$RUNNER_TEMP/scryfall-r2-objects.json" "$MODE" <<'NODE'
+          const listing = require(process.argv[2]);
+          const objects = listing.Contents || [];
+          if (listing.IsTruncated || objects.some((object) => object.Key.startsWith('scryfall/pending/'))) {
+            throw new Error('R2 has an existing pending candidate or an incomplete listing');
+          }
+          const active = ['scryfall/active/mirror.gz', 'scryfall/active/manifest.json'];
+          if (process.argv[3] === 'refresh' && active.some((key) => !objects.some((object) => object.Key === key))) {
+            throw new Error('An active verified R2 mirror is required for refresh');
+          }
+          if (process.argv[3] === 'bootstrap' && active.some((key) => objects.some((object) => object.Key === key))) {
+            throw new Error('Bootstrap is only permitted before an active mirror exists');
+          }
+          NODE
+      - name: Download verified inputs
+        run: |
+          set -euo pipefail
+          if [ "$MODE" = refresh ]; then
+            aws --endpoint-url "https://${R2_ACCOUNT}.r2.cloudflarestorage.com" s3 cp \
+              "s3://${R2_BUCKET}/scryfall/active/mirror.gz" "$RUNNER_TEMP/scryfall-active.gz" --no-progress
+            aws --endpoint-url "https://${R2_ACCOUNT}.r2.cloudflarestorage.com" s3 cp \
+              "s3://${R2_BUCKET}/scryfall/active/manifest.json" "$RUNNER_TEMP/scryfall-active.json" --no-progress
+            node scripts/scryfall-mirror.cjs unpack "$RUNNER_TEMP/scryfall-active.sqlite" \
+              "$RUNNER_TEMP/scryfall-active.gz" "$RUNNER_TEMP/scryfall-active.json"
+            rm -f -- "$RUNNER_TEMP/scryfall-active.gz"
+          fi
+          node scripts/download-scryfall-catalog.cjs --directory "$RUNNER_TEMP/scryfall-snapshots"
+      - name: Prepare and verify candidate
+        run: |
+          set -euo pipefail
+          if [ "$MODE" = bootstrap ]; then
+            node scripts/import-scryfall-catalog.cjs --database "$RUNNER_TEMP/scryfall-candidate.sqlite" \
+              --snapshot-dir "$RUNNER_TEMP/scryfall-snapshots"
+            node scripts/refresh-scryfall-lists.cjs --database "$RUNNER_TEMP/scryfall-candidate.sqlite"
+            node scripts/export-scryfall-d1.cjs --database "$RUNNER_TEMP/scryfall-candidate.sqlite" \
+              --output "$RUNNER_TEMP/scryfall-candidate.sql"
+          else
+            node scripts/prepare-scryfall-candidate.cjs --database "$RUNNER_TEMP/scryfall-active.sqlite" \
+              --snapshot-dir "$RUNNER_TEMP/scryfall-snapshots" --output "$RUNNER_TEMP/scryfall-candidate.sqlite" \
+              --sql-output "$RUNNER_TEMP/scryfall-candidate.sql" --refresh-lists yes
+          fi
+          rm -f -- "$RUNNER_TEMP/scryfall-active.sqlite"
+          digest=$(sha256sum "$RUNNER_TEMP/scryfall-candidate.sql" | cut -d ' ' -f1)
+          node scripts/import-scryfall-export.cjs --input "$RUNNER_TEMP/scryfall-candidate.sql" \
+            --output "$RUNNER_TEMP/scryfall-verified.sqlite" --sha256 "$digest"
+          rm -f -- "$RUNNER_TEMP/scryfall-verified.sqlite"
+          node scripts/scryfall-mirror.cjs pack "$RUNNER_TEMP/scryfall-candidate.sqlite" \
+            "$RUNNER_TEMP/scryfall-mirror.gz" "$RUNNER_TEMP/scryfall-manifest.json"
+          gzip -c "$RUNNER_TEMP/scryfall-candidate.sql" > "$RUNNER_TEMP/scryfall-import.sql.gz"
+          archive_digest=$(sha256sum "$RUNNER_TEMP/scryfall-import.sql.gz" | cut -d ' ' -f1)
+          node - "$digest" "$archive_digest" "$GITHUB_RUN_ID" > "$RUNNER_TEMP/scryfall-candidate.json" <<'NODE'
+          const [sqlSha256, compressedSqlSha256, runId] = process.argv.slice(2);
+          console.log(JSON.stringify({ version: 1, sqlSha256, compressedSqlSha256, runId }));
+          NODE
+      - name: Publish pending candidate to R2
+        run: |
+          set -euo pipefail
+          endpoint="https://${R2_ACCOUNT}.r2.cloudflarestorage.com"
+          aws --endpoint-url "$endpoint" s3api list-objects-v2 --bucket "$R2_BUCKET" --output json \
+            > "$RUNNER_TEMP/scryfall-r2-objects.json"
+          node scripts/validate-scryfall-r2.cjs "$RUNNER_TEMP/scryfall-r2-objects.json" \
+            "$RUNNER_TEMP/scryfall-mirror.gz" "$RUNNER_TEMP/scryfall-manifest.json" \
+            "$RUNNER_TEMP/scryfall-import.sql.gz" "$RUNNER_TEMP/scryfall-candidate.json"
+          for pair in "mirror.gz:scryfall-mirror.gz" "manifest.json:scryfall-manifest.json" \
+            "import.sql.gz:scryfall-import.sql.gz" "candidate.json:scryfall-candidate.json"; do
+            key="${pair%%:*}"
+            file="${pair#*:}"
+            aws --endpoint-url "$endpoint" s3api put-object --bucket "$R2_BUCKET" \
+              --key "scryfall/pending/$key" --body "$RUNNER_TEMP/$file" --if-none-match '*' > /dev/null
+          done
+          echo "A verified candidate is pending in R2. No D1 database or Worker was changed."
